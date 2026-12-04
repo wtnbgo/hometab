@@ -103,6 +103,19 @@ npx wrangler secret put VAPID_SUBJECT   # 例: mailto:you@example.com
 2. 上記と同じ OAuth 2.0 クライアント ID / Secret とフォルダ ID を保存し、**「Google で認可」** をクリック。
 3. 15 分ごとの Cron または「今すぐ写真を同期」でフォルダ内の画像（JPEG/PNG/WebP/GIF）が自動で R2 へキャッシュされ、実家タブレットに表示されます。
 
+### Microsoft Outlook カレンダー / OneDrive（Google と排他切替）
+管理画面のカレンダー欄・クラウド写真欄のタブを **Microsoft Outlook** / **Microsoft OneDrive** に切り替えて設定します（片方を有効にすると Google 側は設定を保持したまま自動で OFF になります）。
+
+* **Outlook カレンダー（方式A：かんたん読取）**: Outlook Web の「設定 → カレンダー → 共有カレンダー → カレンダーの公開」で発行した **ICS リンク** を貼り付けて有効化（Entra 登録不要）。
+* **Outlook カレンダー（方式B：双方向同期）＆ OneDrive（写真同期）**:
+  1. [Microsoft Entra 管理センター](https://entra.microsoft.com/) → **アプリの登録 → 新規登録** を作成。
+     * サポートされているアカウントの種類: **任意の組織ディレクトリ内のアカウントと個人の Microsoft アカウント**（個人用 Outlook.com / OneDrive を使う場合に必要）
+     * リダイレクト URI（Web）: `https://<your-domain>/api/v1/integrations/microsoft/callback`
+  2. **証明書とシークレット** からクライアント シークレットを作成し、**値**（Value）と **アプリケーション (クライアント) ID** を控えます（シークレット有効期限は最大 24 ヶ月）。
+  3. **API のアクセス許可** に委任されたアクセス許可として `offline_access`・`Calendars.ReadWrite`（Outlook 用）・`Files.Read`（OneDrive 用）を追加。
+  4. 管理画面へ Client ID / Client Secret（Tenant ID は通常 `common` のまま）と、OneDrive の場合はフォルダパス（例: `/Pictures/HomeTab`）を保存し、**「Microsoft で認可」** をクリック。
+  5. OneDrive では iPhone の `.heic` 写真も自動生成される高画質 JPEG サムネイル経由でスライドショーに取り込まれます。
+
 ### Discord / LINE / Slack
 プライバシー保護のため、**外部チャット通知には既定で伝言本文を含めません**（必要な場合のみ管理画面で「通知に伝言本文を含める」を ON にしてください）。
 
@@ -124,8 +137,8 @@ npx wrangler secret put VAPID_SUBJECT   # 例: mailto:you@example.com
 
 `wrangler.jsonc` の `triggers.crons`（`*/15 * * * *`）により、15分ごとに以下が自動実行されます。
 
-1. Google カレンダー（iCal / OAuth2）の予定同期
-2. Google ドライブ共有フォルダの写真同期
+1. Google カレンダー / Microsoft Outlook（iCal / OAuth2）の予定同期
+2. Google ドライブ / Microsoft OneDrive フォルダの写真同期
 3. **見守り自動アラート**:
    * 朝のおはよう確認期限（`morningEndHour`）を過ぎてもチェックインが無い場合に通知（1日1回）
    * タブレットが 30 分以上オフラインの場合に通知（1日1回）
