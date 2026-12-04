@@ -10,7 +10,7 @@ import {
   validateExternalUrl,
 } from "../security";
 import { parseIcal } from "./ical";
-import { getIntegration, saveIntegration } from "./store";
+import { getIntegration, rotateIntegrationRefreshToken } from "./store";
 
 const MAX_ICAL_BYTES = 2 * 1024 * 1024; // 2MB
 const MAX_ONEDRIVE_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
@@ -28,16 +28,23 @@ export const ONEDRIVE_DOWNLOAD_HOST_SUFFIXES = [
   "graph.microsoft.com",
 ];
 
+const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DOMAIN_RE = /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+
 /**
- * Microsoft Entra テナント ID を安全に正規化する（既定: "common" で個人/M365両対応）
+ * Microsoft Entra テナント ID を厳格に正規化する（既定: "common" で個人/M365両対応）
  */
 export function sanitizeTenantId(raw?: string): string {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return "common";
-  if (!/^[a-zA-Z0-9.-]{1,100}$/.test(trimmed)) {
-    throw new Error("Microsoft Tenant ID の形式が不正です");
+  const lower = trimmed.toLowerCase();
+  if (lower === "common" || lower === "organizations" || lower === "consumers") {
+    return lower;
   }
-  return trimmed;
+  if (GUID_RE.test(trimmed) || DOMAIN_RE.test(trimmed)) {
+    return trimmed;
+  }
+  throw new Error("Microsoft Tenant ID の形式が不正です");
 }
 
 /**
@@ -172,9 +179,11 @@ async function refreshMicrosoftAccessToken(
   const data = (await res.json()) as { access_token?: string; refresh_token?: string };
   if (!data.access_token) throw new Error("Microsoft access_token が取得できませんでした");
 
-  // Microsoft OAuth はリフレッシュトークンをローテーションする場合があるため自動保存
+  // F2/M-2: Microsoft OAuth のトークンローテーションは有効化・排他を触らず楽観ロックで安全保存
   if (data.refresh_token && data.refresh_token !== refreshToken) {
-    await saveIntegration(env, provider, true, { refreshToken: data.refresh_token }).catch(() => undefined);
+    await rotateIntegrationRefreshToken(env, provider, refreshToken, data.refresh_token).catch(
+      () => undefined
+    );
   }
   return data.access_token;
 }
@@ -214,7 +223,10 @@ export async function syncOutlookCalendar(env: Env): Promise<{ synced: number; m
     url.searchParams.set("endDateTime", maxTime);
     url.searchParams.set("$top", "50");
     url.searchParams.set("$orderby", "start/dateTime");
-    url.searchParams.set("$select", "id,subject,bodyPreview,start,end,isAllDay,isCancelled");
+    url.searchParams.set(
+      "$select",
+      "id,subject,bodyPreview,start,end,isAllDay,isCancelled,isOrganizer,responseStatus"
+    );
 
     const res = await fetchSafeExternal(
       url.toString(),
@@ -236,6 +248,8 @@ export async function syncOutlookCalendar(env: Env): Promise<{ synced: number; m
         bodyPreview?: string;
         isAllDay?: boolean;
         isCancelled?: boolean;
+        isOrganizer?: boolean;
+        responseStatus?: { response?: string };
         start?: { dateTime?: string; timeZone?: string };
         end?: { dateTime?: string; timeZone?: string };
       }>;
@@ -244,6 +258,14 @@ export async function syncOutlookCalendar(env: Env): Promise<{ synced: number; m
     let synced = 0;
     for (const item of body.value ?? []) {
       if (item.isCancelled) continue;
+      // L-3: 外部からの未承諾・辞退済み会議招待（スパム対策）はキオスクへ取り込まない
+      const resp = item.responseStatus?.response?.toLowerCase();
+      if (
+        item.isOrganizer === false &&
+        (resp === "declined" || resp === "notresponded" || resp === "none")
+      ) {
+        continue;
+      }
       const allDay = Boolean(item.isAllDay);
       const startAt = normalizeOutlookEventDate(item.start, allDay, false);
       if (!startAt) continue;

@@ -115,13 +115,27 @@ export class RoomHub extends DurableObject<Env> {
       return new Response("ok");
     }
 
-    // 5. セッション失効・ユーザー削除・端末削除時の即時切断（H-7）
+    // 5. セッション失効・ユーザー削除・端末削除時の即時切断＋未使用チケット破棄（H-7 / F1）
     if (url.pathname === "/disconnect" && request.method === "POST") {
       const body = (await request.json()) as {
         kind: "device" | "user";
         id: string;
         sessionId?: string;
       };
+      if (body.sessionId) {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM do_ws_tickets WHERE kind = ? AND actor_id = ? AND session_id = ?`,
+          body.kind,
+          body.id,
+          body.sessionId
+        );
+      } else {
+        this.ctx.storage.sql.exec(
+          `DELETE FROM do_ws_tickets WHERE kind = ? AND actor_id = ?`,
+          body.kind,
+          body.id
+        );
+      }
       let closed = 0;
       for (const ws of this.ctx.getWebSockets()) {
         const meta = ws.deserializeAttachment() as SocketMeta | null;

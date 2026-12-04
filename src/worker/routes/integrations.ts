@@ -5,6 +5,7 @@ import { generateToken, sha256Hex } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
 import { validateExternalUrl } from "../lib/security";
 import {
+  clearIntegrationOAuthToken,
   getIntegration,
   maskSecret,
   saveIntegration,
@@ -73,7 +74,7 @@ integrationAdminRoutes.get("/", async (c) => {
         updatedAt: gcal.updatedAt,
         hasOAuthToken: Boolean(gcal.config.refreshToken),
         config: {
-          icalUrl: gcal.config.icalUrl ?? "",
+          icalUrl: maskSecret(gcal.config.icalUrl),
           clientId: gcal.config.clientId ?? "",
           clientSecret: maskSecret(gcal.config.clientSecret),
           calendarId: gcal.config.calendarId ?? "primary",
@@ -84,7 +85,7 @@ integrationAdminRoutes.get("/", async (c) => {
         updatedAt: outlook.updatedAt,
         hasOAuthToken: Boolean(outlook.config.refreshToken),
         config: {
-          icalUrl: outlook.config.icalUrl ?? "",
+          icalUrl: maskSecret(outlook.config.icalUrl),
           tenantId: outlook.config.tenantId ?? "common",
           clientId: outlook.config.clientId ?? "",
           clientSecret: maskSecret(outlook.config.clientSecret),
@@ -155,7 +156,65 @@ integrationAdminRoutes.get("/", async (c) => {
   });
 });
 
-// 連携設定の保存（M-4 URL 事前検証 + H-9 APP_SECRET 厳格化）
+const ALLOWED_CONFIG_KEYS: Record<
+  IntegrationProviderId,
+  { strings: string[]; booleans: string[] }
+> = {
+  google_calendar: { strings: ["icalUrl", "clientId", "clientSecret", "calendarId"], booleans: [] },
+  outlook_calendar: {
+    strings: ["icalUrl", "tenantId", "clientId", "clientSecret", "calendarId"],
+    booleans: [],
+  },
+  google_drive: { strings: ["clientId", "clientSecret", "folderId"], booleans: [] },
+  onedrive: { strings: ["tenantId", "clientId", "clientSecret", "folderPath"], booleans: [] },
+  discord: {
+    strings: ["webhookUrl", "inboundToken"],
+    booleans: ["notifyOnCheckin", "notifyOnCall", "notifyOnMessage", "includeMessageBody"],
+  },
+  line: {
+    strings: ["channelAccessToken", "channelSecret", "targetId", "allowedSourceIds"],
+    booleans: ["notifyOnCheckin", "notifyOnCall", "notifyOnMessage", "includeMessageBody"],
+  },
+  slack: {
+    strings: ["webhookUrl", "signingSecret", "allowedChannelIds"],
+    booleans: ["notifyOnCheckin", "notifyOnCall", "notifyOnMessage", "includeMessageBody"],
+  },
+};
+
+function sanitizeProviderConfig(
+  provider: IntegrationProviderId,
+  raw: unknown
+): Record<string, string | boolean> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("設定形式が不正です");
+  }
+  const spec = ALLOWED_CONFIG_KEYS[provider];
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, string | boolean> = {};
+
+  for (const key of spec.strings) {
+    if (key in src && src[key] !== undefined) {
+      if (typeof src[key] !== "string") {
+        throw new Error(`${key} は文字列で指定してください`);
+      }
+      if (src[key].length > 2048) {
+        throw new Error(`${key} が長すぎます`);
+      }
+      out[key] = src[key];
+    }
+  }
+  for (const key of spec.booleans) {
+    if (key in src && src[key] !== undefined) {
+      if (typeof src[key] !== "boolean") {
+        throw new Error(`${key} は真偽値で指定してください`);
+      }
+      out[key] = src[key];
+    }
+  }
+  return out;
+}
+
+// 連携設定の保存（M-4 URL 事前検証 + I-6 プロバイダ別ホワイトリスト + H-9 APP_SECRET 厳格化）
 integrationAdminRoutes.put("/:provider", async (c) => {
   const provider = c.req.param("provider");
   if (!isProvider(provider)) {
@@ -169,17 +228,19 @@ integrationAdminRoutes.put("/:provider", async (c) => {
 
   if (!body) return c.json({ error: "ValidationError" }, 400);
 
-  const cfg = body.config ?? {};
+  let cfg: Record<string, string | boolean>;
   try {
+    cfg = sanitizeProviderConfig(provider, body.config ?? {});
     if (
       (provider === "google_calendar" || provider === "outlook_calendar") &&
       typeof cfg.icalUrl === "string" &&
-      cfg.icalUrl.trim().length > 0
+      cfg.icalUrl.trim().length > 0 &&
+      !cfg.icalUrl.startsWith("••••")
     ) {
       validateExternalUrl(cfg.icalUrl);
     }
     if ((provider === "outlook_calendar" || provider === "onedrive") && typeof cfg.tenantId === "string") {
-      sanitizeTenantId(cfg.tenantId);
+      cfg.tenantId = sanitizeTenantId(cfg.tenantId);
     }
     if (provider === "onedrive" && typeof cfg.folderPath === "string") {
       normalizeOneDriveFolderPath(cfg.folderPath);
@@ -202,19 +263,59 @@ integrationAdminRoutes.put("/:provider", async (c) => {
     }
   } catch (err) {
     return c.json(
-      { error: "InvalidUrl", message: err instanceof Error ? err.message : "URL が不正です" },
+      { error: "InvalidUrl", message: err instanceof Error ? err.message : "設定値が不正です" },
       400
     );
   }
 
+  // I-6: OAuth アプリ情報（clientId / tenantId）が変更された場合、古いアカウントの refreshToken を自動クリア
+  const patchToSave: Record<string, unknown> = { ...cfg };
+  if (
+    provider === "google_calendar" ||
+    provider === "outlook_calendar" ||
+    provider === "google_drive" ||
+    provider === "onedrive"
+  ) {
+    const existing = await getIntegration(c.env, provider);
+    const existingCfg = existing.config as Record<string, unknown>;
+    const clientChanged =
+      typeof cfg.clientId === "string" &&
+      typeof existingCfg.clientId === "string" &&
+      existingCfg.clientId !== "" &&
+      cfg.clientId !== existingCfg.clientId;
+    const tenantChanged =
+      typeof cfg.tenantId === "string" &&
+      typeof existingCfg.tenantId === "string" &&
+      existingCfg.tenantId !== "" &&
+      cfg.tenantId !== existingCfg.tenantId;
+    if (clientChanged || tenantChanged) {
+      patchToSave.refreshToken = "";
+    }
+  }
+
   try {
-    await saveIntegration(c.env, provider, Boolean(body.enabled), cfg);
+    await saveIntegration(c.env, provider, Boolean(body.enabled), patchToSave);
   } catch (err) {
     return c.json(
       { error: "SecretError", message: err instanceof Error ? err.message : "暗号化保存に失敗しました" },
       400
     );
   }
+  return c.json({ ok: true });
+});
+
+// M-2: OAuth 連携の明示的切断（refreshToken を完全削除して無効化）
+integrationAdminRoutes.post("/:provider/disconnect", async (c) => {
+  const provider = c.req.param("provider");
+  if (
+    provider !== "google_calendar" &&
+    provider !== "outlook_calendar" &&
+    provider !== "google_drive" &&
+    provider !== "onedrive"
+  ) {
+    return c.json({ error: "InvalidProvider" }, 400);
+  }
+  await clearIntegrationOAuthToken(c.env, provider);
   return c.json({ ok: true });
 });
 
@@ -331,6 +432,7 @@ integrationPublicRoutes.get("/google/callback", async (c) => {
        SET used_at = ?
      WHERE state_hash = ?
        AND user_id = ?
+       AND provider IN ('google_calendar', 'google_drive')
        AND used_at IS NULL
        AND expires_at > ?
      RETURNING provider`
@@ -338,11 +440,11 @@ integrationPublicRoutes.get("/google/callback", async (c) => {
     .bind(nowIso, stateHash, principal.user.id, nowIso)
     .first<{ provider: string }>();
 
-  if (!consumed) {
+  if (!consumed || (consumed.provider !== "google_calendar" && consumed.provider !== "google_drive")) {
     return c.redirect("/admin?tab=integrations&error=oauth_state_mismatch");
   }
 
-  const provider = consumed.provider === "google_drive" ? "google_drive" : "google_calendar";
+  const provider = consumed.provider;
   const saved = await getIntegration(c.env, provider);
   if (!saved.config.clientId || !saved.config.clientSecret) {
     return c.redirect("/admin?tab=integrations&error=missing_client");
@@ -442,6 +544,7 @@ integrationPublicRoutes.get("/microsoft/callback", async (c) => {
        SET used_at = ?
      WHERE state_hash = ?
        AND user_id = ?
+       AND provider IN ('outlook_calendar', 'onedrive')
        AND used_at IS NULL
        AND expires_at > ?
      RETURNING provider`

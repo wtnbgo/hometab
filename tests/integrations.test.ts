@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { parseIcal } from "@worker/lib/integrations/ical";
 import { decryptJson, encryptJson } from "@worker/lib/secret-box";
-import { verifyLineSignature, verifySlackSignature } from "@worker/lib/integrations/chat";
+import {
+  escapeSlackMrkdwn,
+  verifyLineSignature,
+  verifySlackSignature,
+} from "@worker/lib/integrations/chat";
 import {
   addOneDayToDateString,
   isAllowedOneDriveDownloadUrl,
@@ -123,9 +127,18 @@ describe("Microsoft Outlook & OneDrive helpers", () => {
     expect(sanitizeTenantId("")).toBe("common");
     expect(sanitizeTenantId(undefined)).toBe("common");
     expect(sanitizeTenantId("consumers")).toBe("consumers");
+    expect(sanitizeTenantId("12345678-1234-1234-1234-1234567890ab")).toBe("12345678-1234-1234-1234-1234567890ab");
     expect(sanitizeTenantId("contoso.onmicrosoft.com")).toBe("contoso.onmicrosoft.com");
+    expect(() => sanitizeTenantId(".")).toThrow();
+    expect(() => sanitizeTenantId("..")).toThrow();
     expect(() => sanitizeTenantId("../evil")).toThrow();
     expect(() => sanitizeTenantId("common/extra")).toThrow();
+  });
+
+  it("Slack mrkdwn エスケープで偽リンクや <!channel> メンションを無害化する", () => {
+    expect(escapeSlackMrkdwn("<!channel> <https://evil.example|Click> & test")).toBe(
+      "&lt;!channel&gt; &lt;https://evil.example|Click&gt; &amp; test"
+    );
   });
 
   it("OneDrive フォルダパスを正規化しパストラバーサルを拒否する", () => {

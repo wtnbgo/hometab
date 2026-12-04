@@ -38,13 +38,15 @@ export const DEFAULT_KIOSK_SETTINGS: KioskSettings = KioskSettingsSchema.parse({
 export const APP_LANGUAGES = ["ja", "en"] as const;
 export type AppLanguage = (typeof APP_LANGUAGES)[number];
 
+const noControlChars = (v: string) => !/[\u0000-\u001f\u007f]/.test(v);
+
 export const SetupSchema = z.object({
-  householdName: z.string().min(1).max(80),
-  locationName: z.string().min(1).max(80).default("東京都"),
+  householdName: z.string().trim().min(1).max(80).refine(noControlChars, "制御文字は使用できません"),
+  locationName: z.string().trim().min(1).max(80).default("東京都"),
   lat: z.number().min(-90).max(90).default(35.6895),
   lon: z.number().min(-180).max(180).default(139.6917),
   language: z.enum(APP_LANGUAGES).default("ja"),
-  adminName: z.string().min(1).max(60),
+  adminName: z.string().trim().min(1).max(60).refine(noControlChars, "制御文字は使用できません"),
   adminEmail: z.string().email(),
   adminPassword: z.string().min(8).max(128),
   setupToken: z.string().max(256).optional(),
@@ -56,12 +58,17 @@ export const LoginSchema = z.object({
 });
 
 export const UpdateProfileSchema = z.object({
-  name: z.string().trim().min(1, "お名前を入力してください").max(60, "60文字以内で入力してください"),
+  name: z
+    .string()
+    .trim()
+    .min(1, "お名前を入力してください")
+    .max(60, "60文字以内で入力してください")
+    .refine(noControlChars, "制御文字は使用できません"),
 });
 
 export const RegisterInviteSchema = z.object({
   token: z.string().min(6),
-  name: z.string().min(1).max(60),
+  name: z.string().trim().min(1).max(60).refine(noControlChars, "制御文字は使用できません"),
   email: z.string().email(),
   password: z.string().min(8).max(128),
 });

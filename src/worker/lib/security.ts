@@ -205,7 +205,11 @@ export function validateExternalUrl(raw: string, policy: ExternalUrlPolicy = {})
   return parsed;
 }
 
-export async function readResponseBytesWithLimit(res: Response, maxBytes: number): Promise<ArrayBuffer> {
+export async function readResponseBytesWithLimit(
+  res: Response,
+  maxBytes: number,
+  timeoutMs = 15_000
+): Promise<ArrayBuffer> {
   const cl = Number(res.headers.get("content-length") ?? "0");
   if (Number.isFinite(cl) && cl > maxBytes) {
     throw new Error(`レスポンスサイズが上限 (${maxBytes} bytes) を超えています`);
@@ -215,17 +219,42 @@ export async function readResponseBytesWithLimit(res: Response, maxBytes: number
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const deadline = Date.now() + timeoutMs;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      throw new Error(`レスポンスサイズが上限 (${maxBytes} bytes) を超えています`);
+  try {
+    while (true) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error("外部レスポンスの読み取りがタイムアウトしました");
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const readPromise = reader.read();
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error("外部レスポンスの読み取りがタイムアウトしました"));
+          void reader.cancel().catch(() => undefined);
+        }, remainingMs);
+      });
+      const { done, value } = await Promise.race([readPromise, timeoutPromise]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      if (timedOut) {
+        throw new Error("外部レスポンスの読み取りがタイムアウトしました");
+      }
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`レスポンスサイズが上限 (${maxBytes} bytes) を超えています`);
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    reader.releaseLock();
   }
 
   const merged = new Uint8Array(total);
@@ -277,11 +306,21 @@ export async function fetchSafeExternal(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(validated.toString(), {
+    // Workers の互換フラグに依存せず SSRF リダイレクトを確実に遮断するため manual で受けて 3xx を拒否
+    const res = await fetch(validated.toString(), {
       ...init,
-      redirect: "error",
+      redirect: "manual",
       signal: controller.signal,
     });
+    if (res.status >= 300 && res.status < 400) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore
+      }
+      throw new Error("外部リクエストのリダイレクトは許可されていません");
+    }
+    return res;
   } finally {
     clearTimeout(timer);
   }

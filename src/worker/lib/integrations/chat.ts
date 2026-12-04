@@ -27,6 +27,10 @@ function hexToBytes(hex: string): Uint8Array | null {
   return out;
 }
 
+export function escapeSlackMrkdwn(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 /**
  * 設定済みの Discord / LINE / Slack コネクタへ通知を配信する。
  * M-12: プライバシー配慮のため、伝言本文転送は includeMessageBody === true の場合のみ行う。
@@ -56,7 +60,10 @@ export async function dispatchChatNotifications(
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: `**${title}**\n${formatBody(discord.config.includeMessageBody)}` }),
+            body: JSON.stringify({
+              content: `**${title}**\n${formatBody(discord.config.includeMessageBody)}`,
+              allowed_mentions: { parse: [] },
+            }),
           },
           { allowedHosts: DISCORD_ALLOWED_HOSTS },
           8000
@@ -114,7 +121,9 @@ export async function dispatchChatNotifications(
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: `*${title}*\n${formatBody(slack.config.includeMessageBody)}` }),
+            body: JSON.stringify({
+              text: `*${escapeSlackMrkdwn(title)}*\n${escapeSlackMrkdwn(formatBody(slack.config.includeMessageBody))}`,
+            }),
           },
           { allowedHosts: SLACK_ALLOWED_HOSTS },
           8000

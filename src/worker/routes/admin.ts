@@ -80,31 +80,52 @@ adminRoutes.patch("/users/:id", async (c) => {
   const existing = await db.select().from(users).where(eq(users.id, id)).get();
   if (!existing) return c.json({ error: "NotFound" }, 404);
 
-  const nextName =
-    typeof body.name === "string" && body.name.trim().length > 0
-      ? body.name.trim().slice(0, 60)
-      : existing.name;
+  const setClauses: string[] = [];
+  const params: unknown[] = [];
 
-  // L-2: 最後の管理者が family へ降格して管理者不在になるのを防止
-  if (existing.role === "admin" && body.role === "family") {
-    const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, "admin")).all();
-    if (admins.length <= 1) {
-      return c.json({ error: "LastAdmin", message: "最後の管理者は降格できません" }, 400);
+  if (typeof body.name === "string") {
+    const trimmed = body.name.trim().slice(0, 60);
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      return c.json({ error: "ValidationError", message: "お名前が不正です" }, 400);
     }
+    setClauses.push("name = ?");
+    params.push(trimmed);
+  }
+  if (typeof body.canCall === "boolean") {
+    setClauses.push("can_call = ?");
+    params.push(body.canCall ? 1 : 0);
+  }
+  if (typeof body.canAutoAnswer === "boolean") {
+    setClauses.push("can_auto_answer = ?");
+    params.push(body.canAutoAnswer ? 1 : 0);
   }
 
-  await db
-    .update(users)
-    .set({
-      name: nextName,
-      canCall: body.canCall !== undefined ? (body.canCall ? 1 : 0) : existing.canCall,
-      canAutoAnswer: body.canAutoAnswer !== undefined ? (body.canAutoAnswer ? 1 : 0) : existing.canAutoAnswer,
-      role: body.role === "admin" || body.role === "family" ? body.role : existing.role,
-    })
-    .where(eq(users.id, id))
+  const isDemoting = body.role === "family";
+  if (body.role === "admin" || body.role === "family") {
+    setClauses.push("role = ?");
+    params.push(body.role);
+  }
+
+  if (setClauses.length === 0) {
+    return c.json({ ok: true });
+  }
+
+  // F3 / L-5: 同時降格による管理者不在を条件付き SQL で原子的に防止（指定フィールドのみ更新）
+  const sql = isDemoting
+    ? `UPDATE users SET ${setClauses.join(", ")}
+        WHERE id = ?
+          AND (role != 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)`
+    : `UPDATE users SET ${setClauses.join(", ")} WHERE id = ?`;
+
+  const res = await c.env.DB.prepare(sql)
+    .bind(...params, id)
     .run();
 
-  // H-7: 権限剥奪時は既存 WebSocket を切断して再接続させる
+  if (isDemoting && (res.meta?.changes ?? 0) === 0) {
+    return c.json({ error: "LastAdmin", message: "最後の管理者は降格できません" }, 400);
+  }
+
+  // H-7: 権限剥奪時は既存 WebSocket と未使用チケットを切断・破棄して再接続させる
   if (body.canCall === false || body.role === "family") {
     c.executionCtx.waitUntil(disconnectSockets(c.env, { kind: "user", id }));
   }
@@ -118,9 +139,37 @@ adminRoutes.delete("/users/:id", async (c) => {
   if (principal.kind === "user" && principal.user.id === id) {
     return c.json({ error: "CannotDeleteSelf", message: "自分自身のアカウントは削除できません" }, 400);
   }
-  const db = getDb(c.env.DB);
-  await db.delete(users).where(eq(users.id, id)).run();
-  // H-7: 削除ユーザーの既存 WebSocket を即時切断
+
+  const nowIso = new Date().toISOString();
+
+  // F3 / L-5: 同時削除でも最後の管理者が消えないよう条件付き DELETE
+  const delRes = await c.env.DB.prepare(
+    `DELETE FROM users
+      WHERE id = ?
+        AND (role != 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)`
+  )
+    .bind(id)
+    .run();
+
+  if ((delRes.meta?.changes ?? 0) === 0) {
+    const stillExists = await c.env.DB.prepare(`SELECT role FROM users WHERE id = ?`).bind(id).first<{ role: string }>();
+    if (stillExists?.role === "admin") {
+      return c.json({ error: "LastAdmin", message: "最後の管理者は削除できません" }, 400);
+    }
+    return c.json({ error: "NotFound" }, 404);
+  }
+
+  // M-1: 削除されたユーザーが作成した未使用招待・未使用ペアリングコード・有効APIキーを即時失効
+  await c.env.DB.batch([
+    c.env.DB.prepare(`DELETE FROM invites WHERE created_by = ? AND used_at IS NULL`).bind(id),
+    c.env.DB.prepare(`DELETE FROM pairing_codes WHERE created_by = ? AND used_at IS NULL`).bind(id),
+    c.env.DB.prepare(`UPDATE api_keys SET revoked_at = ? WHERE created_by = ? AND revoked_at IS NULL`).bind(
+      nowIso,
+      id
+    ),
+  ]);
+
+  // H-7 / F1: 削除ユーザーの既存 WebSocket を即時切断し未使用 WS チケットも破棄
   c.executionCtx.waitUntil(disconnectSockets(c.env, { kind: "user", id }));
   return c.json({ ok: true });
 });

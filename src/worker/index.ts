@@ -105,6 +105,30 @@ app.get("/ws", async (c) => {
     return c.json({ error: "Unauthorized", message: "チケットが無効または期限切れです" }, 401);
   }
 
+  // F1 / L-4: 削除直前に発行済みのチケットによる再接続を防ぐため D1 で現在の資格を再検証
+  const nowIso = new Date().toISOString();
+  if (meta.kind === "device") {
+    const devRow = await c.env.DB.prepare(`SELECT id FROM devices WHERE id = ?`).bind(meta.id).first();
+    if (!devRow) {
+      return c.json({ error: "Unauthorized", message: "端末登録が無効化されています" }, 401);
+    }
+  } else {
+    const userRow = await c.env.DB.prepare(`SELECT id FROM users WHERE id = ?`).bind(meta.id).first();
+    if (!userRow) {
+      return c.json({ error: "Unauthorized", message: "ユーザーが無効化されています" }, 401);
+    }
+    if (meta.sessionId) {
+      const sessRow = await c.env.DB.prepare(
+        `SELECT id FROM sessions WHERE id = ? AND user_id = ? AND expires_at > ?`
+      )
+        .bind(meta.sessionId, meta.id, nowIso)
+        .first();
+      if (!sessRow) {
+        return c.json({ error: "Unauthorized", message: "セッションが失効しています" }, 401);
+      }
+    }
+  }
+
   const id = c.env.ROOM_HUB.idFromName("default");
   const stub = c.env.ROOM_HUB.get(id);
   const targetUrl = new URL("https://room-hub/ws");
@@ -128,9 +152,10 @@ app.notFound((c) => {
 export default {
   fetch: app.fetch,
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    // F4: 重要な見守りアラートが外部同期の遅延でブロックされないよう独立して並列実行
     ctx.waitUntil(
-      (async () => {
-        try {
+      Promise.allSettled([
+        (async () => {
           const [gCalRes, oCalRes] = await Promise.all([
             syncGoogleCalendar(env).catch(() => ({ synced: 0 })),
             syncOutlookCalendar(env).catch(() => ({ synced: 0 })),
@@ -138,10 +163,8 @@ export default {
           if (gCalRes.synced + oCalRes.synced > 0) {
             await broadcastEvent(env, { type: "calendar:changed" });
           }
-        } catch {
-          // ignore scheduled sync failure
-        }
-        try {
+        })(),
+        (async () => {
           const [gDrvRes, odRes] = await Promise.all([
             syncGoogleDrivePhotos(env).catch(() => ({ synced: 0 })),
             syncOneDrivePhotos(env).catch(() => ({ synced: 0 })),
@@ -149,12 +172,9 @@ export default {
           if (gDrvRes.synced + odRes.synced > 0) {
             await broadcastEvent(env, { type: "photos:changed" });
           }
-        } catch {
-          // ignore scheduled sync failure
-        }
-
-        // M-9: 見守りアラート（朝のおはよう未チェックイン期限超過 / 端末30分以上オフライン検知、1日1回制限）
-        try {
+        })(),
+        (async () => {
+          // M-9: 見守りアラート（朝のおはよう未チェックイン期限超過 / 端末30分以上オフライン検知、1日1回制限）
           const db = getDb(env.DB);
           const household = await db
             .select()
@@ -219,10 +239,8 @@ export default {
           // L-4: 7日以上前の古い重複排除イベントレコードを自動掃除
           const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
           await env.DB.prepare(`DELETE FROM webhook_events WHERE created_at < ?`).bind(cutoff).run();
-        } catch {
-          // ignore alert errors
-        }
-      })()
+        })(),
+      ])
     );
   },
 };

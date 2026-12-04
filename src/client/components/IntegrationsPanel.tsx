@@ -156,6 +156,31 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
     }
   };
 
+  const disconnectOAuth = async (
+    target: "google_calendar" | "outlook_calendar" | "google_drive" | "onedrive"
+  ) => {
+    if (
+      !window.confirm(
+        tx(
+          "保存済みの OAuth 認証トークンを削除して連携を切断しますか？",
+          "Revoke the stored OAuth token and disconnect this integration?"
+        )
+      )
+    ) {
+      return;
+    }
+    setBusyProvider(target);
+    try {
+      await apiFetch(`/api/v1/admin/integrations/${target}/disconnect`, { method: "POST" });
+      await load();
+      onNotify(tx("OAuth 連携を切断しました", "OAuth integration disconnected"));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : tx("切断に失敗しました", "Failed to disconnect"));
+    } finally {
+      setBusyProvider(null);
+    }
+  };
+
   const copy = (text: string) => {
     navigator.clipboard?.writeText(text).then(() => onNotify(tx("コピーしました", "Copied")));
   };
@@ -393,6 +418,16 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                 <RefreshCw className="h-4 w-4" />
                 {tx("今すぐ同期", "Sync Now")}
               </button>
+              {gcal.hasOAuthToken && (
+                <button
+                  type="button"
+                  disabled={busyProvider === "google_calendar"}
+                  onClick={() => void disconnectOAuth("google_calendar")}
+                  className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                >
+                  {tx("OAuth 切断", "Disconnect")}
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -556,6 +591,16 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                 <RefreshCw className="h-4 w-4" />
                 {tx("今すぐ同期", "Sync Now")}
               </button>
+              {outlook.hasOAuthToken && (
+                <button
+                  type="button"
+                  disabled={busyProvider === "outlook_calendar"}
+                  onClick={() => void disconnectOAuth("outlook_calendar")}
+                  className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                >
+                  {tx("OAuth 切断", "Disconnect")}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -732,6 +777,16 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                 <RefreshCw className="h-4 w-4" />
                 {tx("今すぐ写真を同期", "Sync Photos Now")}
               </button>
+              {gdrive.hasOAuthToken && (
+                <button
+                  type="button"
+                  disabled={busyProvider === "google_drive"}
+                  onClick={() => void disconnectOAuth("google_drive")}
+                  className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                >
+                  {tx("OAuth 切断", "Disconnect")}
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -857,6 +912,16 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                 <RefreshCw className="h-4 w-4" />
                 {tx("今すぐ写真を同期", "Sync Photos Now")}
               </button>
+              {onedrive.hasOAuthToken && (
+                <button
+                  type="button"
+                  disabled={busyProvider === "onedrive"}
+                  onClick={() => void disconnectOAuth("onedrive")}
+                  className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                >
+                  {tx("OAuth 切断", "Disconnect")}
+                </button>
+              )}
             </div>
           </div>
         )}

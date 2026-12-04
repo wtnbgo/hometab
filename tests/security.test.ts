@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_KIOSK_SETTINGS, LoginSchema, UpdateHouseholdSchema } from "@shared/schemas";
+import {
+  DEFAULT_KIOSK_SETTINGS,
+  LoginSchema,
+  UpdateHouseholdSchema,
+  UpdateProfileSchema,
+} from "@shared/schemas";
 import { getLocalStartOfDayUtcIso } from "@shared/kiosk";
 import { timingSafeEqualStr, verifyPasswordConstantTime, hashPassword } from "@worker/lib/crypto";
 import { assertValidAppSecret, encryptJson } from "@worker/lib/secret-box";
@@ -8,6 +13,7 @@ import {
   detectSafeAudioFormat,
   detectSafeImageFormat,
   isTrustedOrigin,
+  readResponseBytesWithLimit,
   validateExternalUrl,
   verifySignedMediaQuery,
 } from "@worker/lib/security";
@@ -133,5 +139,21 @@ describe("L-1 / M-8 / M-9 / M-11: 定時間比較・パスワード長上限・D
     expect(startUtc).toBe("2026-12-03T15:00:00.000Z");
     // JST 08:30 の通院 (= 2026-12-03T23:30:00.000Z) が当日以降として正しく含まれる
     expect("2026-12-03T23:30:00.000Z" >= startUtc).toBe(true);
+  });
+
+  it("表示名変更で制御文字を拒否する", () => {
+    expect(UpdateProfileSchema.safeParse({ name: "太郎" }).success).toBe(true);
+    expect(UpdateProfileSchema.safeParse({ name: "太郎\n@everyone" }).success).toBe(false);
+    expect(UpdateProfileSchema.safeParse({ name: "bad\u0000name" }).success).toBe(false);
+  });
+
+  it("readResponseBytesWithLimit は本文ストリームの遅延をタイムアウトで中断する", async () => {
+    const stalledStream = new ReadableStream({
+      start() {
+        // 意図的にデータを流さず停止
+      },
+    });
+    const res = new Response(stalledStream);
+    await expect(readResponseBytesWithLimit(res, 1024, 50)).rejects.toThrow("タイムアウト");
   });
 });

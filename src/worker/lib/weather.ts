@@ -54,7 +54,9 @@ export async function fetchWeather(
     const res = await fetch(url.toString(), {
       headers: { Accept: "application/json" },
     });
-    if (!res.ok) return memoryCache?.data ?? null;
+    if (!res.ok) {
+      return memoryCache && memoryCache.key === cacheKey ? { ...memoryCache.data, locationName } : null;
+    }
     const raw = (await res.json()) as OpenMeteoResponse;
     if (!raw.current || !raw.daily) return null;
 
@@ -97,6 +99,6 @@ export async function fetchWeather(
     memoryCache = { key: cacheKey, expiresAt: now + CACHE_TTL_MS, data };
     return data;
   } catch {
-    return memoryCache?.data ?? null;
+    return memoryCache && memoryCache.key === cacheKey ? { ...memoryCache.data, locationName } : null;
   }
 }
