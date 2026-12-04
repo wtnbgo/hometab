@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Home, MapPin, ShieldCheck } from "lucide-react";
+import { Home, KeyRound, MapPin, ShieldCheck } from "lucide-react";
 import { JAPAN_CITY_PRESETS } from "@shared/weather";
 import { apiFetch } from "../lib/api";
 
@@ -13,8 +13,16 @@ export function SetupPage() {
   const [adminName, setAdminName] = useState("");
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
+  const [setupToken, setSetupToken] = useState("");
+  const [requiresSetupToken, setRequiresSetupToken] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void apiFetch<{ requiresSetupToken?: boolean }>("/api/v1/setup/status")
+      .then((res) => setRequiresSetupToken(Boolean(res.requiresSetupToken)))
+      .catch(() => undefined);
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,6 +39,7 @@ export function SetupPage() {
           adminName,
           adminEmail,
           adminPassword,
+          setupToken: setupToken.trim() || undefined,
         }),
       });
       navigate("/admin", { replace: true });
@@ -152,6 +161,23 @@ export function SetupPage() {
               className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
             />
           </div>
+
+          {requiresSetupToken && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-amber-900">
+                <KeyRound className="h-4 w-4" />
+                初期セットアップトークン（SETUP_TOKEN）
+              </div>
+              <input
+                type="password"
+                required
+                value={setupToken}
+                onChange={(e) => setSetupToken(e.target.value)}
+                placeholder="wrangler secret put SETUP_TOKEN で登録したトークン"
+                className="mt-2 w-full rounded-xl border border-amber-300 bg-white px-4 py-2.5 text-sm"
+              />
+            </div>
+          )}
 
           {error && <p className="rounded-xl bg-rose-50 px-4 py-2.5 text-sm font-medium text-rose-700">{error}</p>}
 

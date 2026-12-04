@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, desc, eq, gt, isNull } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import {
   ClaimPairingCodeSchema,
   CreateCheckinSchema,
@@ -13,7 +13,7 @@ import type { AppBindings } from "../env";
 import { checkins, devices, getDb, householdSettings, pairingCodes } from "../db";
 import { generateId, generatePairingCode, generateToken, sha256Hex } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
-import { broadcastEvent } from "../lib/realtime";
+import { broadcastEvent, checkRateLimit, disconnectSockets } from "../lib/realtime";
 import { dispatchChatNotifications } from "../lib/integrations/chat";
 
 export const deviceRoutes = new Hono<AppBindings>();
@@ -31,7 +31,7 @@ export function isDeviceOnline(lastSeenAt: string | null): boolean {
   return Date.now() - new Date(lastSeenAt).getTime() < 2 * 60 * 1000;
 }
 
-// 管理者: 6桁ペアリングコード発行
+// 管理者: 6桁ペアリングコード発行（有効期限 10 分）
 deviceRoutes.post("/pairing-codes", requireAuth({ adminOnly: true }), async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const parsed = CreatePairingCodeSchema.safeParse(body);
@@ -44,7 +44,7 @@ deviceRoutes.post("/pairing-codes", requireAuth({ adminOnly: true }), async (c) 
   const db = getDb(c.env.DB);
   const now = new Date();
   const code = generatePairingCode();
-  const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
 
   await db.insert(pairingCodes).values({
     code,
@@ -57,34 +57,53 @@ deviceRoutes.post("/pairing-codes", requireAuth({ adminOnly: true }), async (c) 
   return c.json({ code, deviceName: parsed.data.deviceName, expiresAt }, 201);
 });
 
-// タブレット端末: 6桁コードでペアリングし、長期トークンを取得
+// タブレット端末: 6桁コードでペアリング（H-6 レート制限 + M-3 原子的1回限り消費）
 deviceRoutes.post("/pair", async (c) => {
+  const clientIp = c.req.header("cf-connecting-ip") ?? "unknown";
+  const ipLimit = await checkRateLimit(c.env, `pair:ip:${clientIp}`, 5, 600);
+  const globalLimit = await checkRateLimit(c.env, "pair:global", 20, 600);
+  if (!ipLimit.allowed || !globalLimit.allowed) {
+    return c.json(
+      { error: "TooManyRequests", message: "ペアリング試行回数が上限に達しました。しばらくお待ちください。" },
+      429
+    );
+  }
+
   const body = await c.req.json().catch(() => null);
   const parsed = ClaimPairingCodeSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: "ValidationError", details: parsed.error.flatten() }, 400);
   }
 
-  const db = getDb(c.env.DB);
   const nowIso = new Date().toISOString();
 
-  const record = await db
-    .select()
-    .from(pairingCodes)
-    .where(and(eq(pairingCodes.code, parsed.data.code), isNull(pairingCodes.usedAt), gt(pairingCodes.expiresAt, nowIso)))
-    .get();
+  // M-3: 原子的消費（並行送信でも1端末しか通過できない）
+  const consumed = await c.env.DB.prepare(
+    `UPDATE pairing_codes
+       SET used_at = ?
+     WHERE code = ?
+       AND used_at IS NULL
+       AND expires_at > ?
+     RETURNING code, device_name`
+  )
+    .bind(nowIso, parsed.data.code, nowIso)
+    .first<{ code: string; device_name: string }>();
 
-  if (!record) {
-    return c.json({ error: "InvalidPairingCode", message: "ペアリングコードが無効または期限切れです" }, 400);
+  if (!consumed) {
+    return c.json(
+      { error: "InvalidPairingCode", message: "ペアリングコードが無効または期限切れです" },
+      400
+    );
   }
 
   const deviceId = generateId("dev");
   const rawToken = `ht_dev_${generateToken(32)}`;
   const tokenHash = await sha256Hex(rawToken);
+  const db = getDb(c.env.DB);
 
   await db.insert(devices).values({
     id: deviceId,
-    name: record.deviceName,
+    name: consumed.device_name,
     tokenHash,
     settingsJson: JSON.stringify(DEFAULT_KIOSK_SETTINGS),
     lastSeenAt: nowIso,
@@ -92,12 +111,10 @@ deviceRoutes.post("/pair", async (c) => {
     createdAt: nowIso,
   });
 
-  await db.update(pairingCodes).set({ usedAt: nowIso }).where(eq(pairingCodes.code, record.code)).run();
-
   return c.json(
     {
       deviceId,
-      deviceName: record.deviceName,
+      deviceName: consumed.device_name,
       deviceToken: rawToken,
       settings: DEFAULT_KIOSK_SETTINGS,
     },
@@ -105,7 +122,7 @@ deviceRoutes.post("/pair", async (c) => {
   );
 });
 
-// 登録端末一覧（見守り状態・本日のおはよう確認状態付き）
+// 登録端末一覧
 deviceRoutes.get("/", requireAuth({ allowUser: true, apiScope: "device:read" }), async (c) => {
   const db = getDb(c.env.DB);
   const household = await db.select().from(householdSettings).where(eq(householdSettings.id, "default")).get();
@@ -170,15 +187,16 @@ deviceRoutes.patch("/:id/settings", requireAuth({ adminOnly: true }), async (c) 
   return c.json({ ok: true, settings: parsed.data });
 });
 
-// 管理者: 端末削除
+// 管理者: 端末削除（H-7: 既存 WebSocket を即時切断）
 deviceRoutes.delete("/:id", requireAuth({ adminOnly: true }), async (c) => {
   const id = c.req.param("id");
   const db = getDb(c.env.DB);
   await db.delete(devices).where(eq(devices.id, id)).run();
+  c.executionCtx.waitUntil(disconnectSockets(c.env, { kind: "device", id }));
   return c.json({ ok: true });
 });
 
-// タブレット端末: Heartbeat & 操作時刻更新
+// タブレット端末: Heartbeat
 deviceRoutes.post("/heartbeat", requireAuth({ allowDevice: true }), async (c) => {
   const principal = c.get("principal")!;
   if (principal.kind !== "device") return c.json({ error: "Forbidden" }, 403);
@@ -200,6 +218,38 @@ deviceRoutes.post("/heartbeat", requireAuth({ allowDevice: true }), async (c) =>
   return c.json({ ok: true, serverTime: nowIso });
 });
 
+// タブレット端末: 自身のプライバシー設定（自動応答の一時停止）切替（M-11）
+deviceRoutes.patch("/self/privacy", requireAuth({ allowDevice: true }), async (c) => {
+  const principal = c.get("principal")!;
+  if (principal.kind !== "device") return c.json({ error: "Forbidden" }, 403);
+
+  const body = (await c.req.json().catch(() => ({}))) as { allowAutoAnswer?: boolean };
+  if (typeof body.allowAutoAnswer !== "boolean") {
+    return c.json({ error: "ValidationError" }, 400);
+  }
+
+  const db = getDb(c.env.DB);
+  const dev = await db.select().from(devices).where(eq(devices.id, principal.device.id)).get();
+  if (!dev) return c.json({ error: "NotFound" }, 404);
+
+  const nextSettings = KioskSettingsSchema.parse({
+    ...parseDeviceSettings(dev.settingsJson),
+    allowAutoAnswer: body.allowAutoAnswer,
+  });
+
+  await db
+    .update(devices)
+    .set({ settingsJson: JSON.stringify(nextSettings) })
+    .where(eq(devices.id, dev.id))
+    .run();
+
+  c.executionCtx.waitUntil(
+    broadcastEvent(c.env, { type: "device:settings", deviceId: dev.id, settings: nextSettings })
+  );
+
+  return c.json({ ok: true, settings: nextSettings });
+});
+
 // タブレット端末: 「おはよう！」チェックイン
 deviceRoutes.post("/checkin", requireAuth({ allowDevice: true }), async (c) => {
   const principal = c.get("principal")!;
@@ -217,7 +267,6 @@ deviceRoutes.post("/checkin", requireAuth({ allowDevice: true }), async (c) => {
   const nowIso = new Date().toISOString();
   const todayStr = getLocalDateString(new Date(), tz);
 
-  // 同日すでにチェックイン済みなら最新を返す
   const existing = await db
     .select()
     .from(checkins)

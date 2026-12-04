@@ -1,26 +1,91 @@
 import { Hono } from "hono";
 import { desc, eq } from "drizzle-orm";
+import { isNightTime } from "@shared/kiosk";
 import type { CallLogItem, CallSessionInfo } from "@shared/types";
 import type { AppBindings } from "../env";
-import { callLogs, devices, getDb, users } from "../db";
+import { callLogs, devices, getDb, householdSettings, users } from "../db";
 import { generateId } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
 import { generateIceServers } from "../lib/turn";
-import { broadcastEvent, sendRealtimeToTarget } from "../lib/realtime";
+import {
+  checkRateLimit,
+  endActiveCall,
+  registerActiveCall,
+  sendRealtimeToTarget,
+} from "../lib/realtime";
 import { sendWebPushToUser } from "../lib/webpush";
 import { dispatchChatNotifications } from "../lib/integrations/chat";
+import { parseDeviceSettings } from "./devices";
 
 export const callRoutes = new Hono<AppBindings>();
 
-// 通話用の ICE サーバー情報（TURN/STUN）を取得（着信側が応答時に呼ぶ）
+const VALID_END_STATUSES = new Set(["ended", "rejected", "missed"]);
+
+function getLocalHour(timeZone: string): number {
+  const str = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "numeric",
+    hour12: false,
+  }).format(new Date());
+  const h = Number(str);
+  return Number.isFinite(h) ? h % 24 : new Date().getHours();
+}
+
+function isCallParticipant(
+  principal: NonNullable<AppBindings["Variables"]["principal"]>,
+  log: typeof callLogs.$inferSelect
+): boolean {
+  if (principal.kind === "user") {
+    if (principal.user.role === "admin") return true;
+    return (
+      (log.callerType === "user" && log.callerId === principal.user.id) ||
+      (log.calleeType === "user" && log.calleeId === principal.user.id)
+    );
+  }
+  if (principal.kind === "device") {
+    return (
+      (log.callerType === "device" && log.callerId === principal.device.id) ||
+      (log.calleeType === "device" && log.calleeId === principal.device.id)
+    );
+  }
+  return false;
+}
+
+// M-6: ICE サーバー取得は通話権限ありのユーザーまたは端末のみ + レート制限
 callRoutes.get("/ice-servers", requireAuth({ allowDevice: true, allowUser: true }), async (c) => {
+  const principal = c.get("principal")!;
+  if (principal.kind === "user" && !principal.user.canCall) {
+    return c.json({ error: "Forbidden", message: "ビデオ通話の権限がありません" }, 403);
+  }
+  const actorKey =
+    principal.kind === "device"
+      ? `dev:${principal.device.id}`
+      : principal.kind === "user"
+        ? `usr:${principal.user.id}`
+        : "other";
+  const rl = await checkRateLimit(c.env, `ice:${actorKey}`, 20, 600);
+  if (!rl.allowed) {
+    return c.json({ error: "TooManyRequests" }, 429);
+  }
+
   const iceServers = await generateIceServers(c.env);
   return c.json({ iceServers });
 });
 
-// 通話開始（登録済みメンバー・登録済みタブレット間のみ許可）
+// 通話開始（C-1 / H-1 / M-11: 許可検証 + RoomHub 状態登録 + 実家側自動応答設定の尊重）
 callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async (c) => {
   const principal = c.get("principal")!;
+  const actorKey =
+    principal.kind === "device"
+      ? `dev:${principal.device.id}`
+      : principal.kind === "user"
+        ? `usr:${principal.user.id}`
+        : "other";
+  const rl = await checkRateLimit(c.env, `call:${actorKey}`, 20, 600);
+  if (!rl.allowed) {
+    return c.json({ error: "TooManyRequests", message: "発信回数の上限に達しました" }, 429);
+  }
+
   const body = (await c.req.json().catch(() => ({}))) as {
     targetDeviceId?: string;
     targetUserId?: string;
@@ -39,7 +104,6 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
   let autoAnswer = false;
 
   if (principal.kind === "user") {
-    // 家族 → 実家タブレット
     if (!principal.user.canCall) {
       return c.json({ error: "Forbidden", message: "ビデオ通話の権限がありません" }, 403);
     }
@@ -51,15 +115,21 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
       return c.json({ error: "NotFound", message: "接続先の実家タブレットが見つかりません" }, 404);
     }
 
+    // M-11: 自動応答は「発信者の許可」かつ「端末側の自動応答許可」かつ「夜間静音ルール」すべてを満たす場合のみ
+    const devSettings = parseDeviceSettings(targetDevice.settingsJson);
+    const household = await db.select().from(householdSettings).where(eq(householdSettings.id, "default")).get();
+    const tz = household?.timezone ?? c.env.TIMEZONE ?? "Asia/Tokyo";
+    const localHour = getLocalHour(tz);
+    const blockedByNight = devSettings.autoAnswerQuietDuringNight && isNightTime(localHour, devSettings);
+
     callerKind = "user";
     callerId = principal.user.id;
     callerName = principal.user.name;
     calleeKind = "device";
     calleeId = targetDevice.id;
     calleeName = targetDevice.name;
-    autoAnswer = principal.user.canAutoAnswer;
+    autoAnswer = Boolean(principal.user.canAutoAnswer && devSettings.allowAutoAnswer && !blockedByNight);
   } else if (principal.kind === "device") {
-    // 実家タブレット → 登録済み家族
     if (!body.targetUserId) {
       return c.json({ error: "ValidationError", message: "発信先の家族 (targetUserId) を指定してください" }, 400);
     }
@@ -92,6 +162,15 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
     endedAt: null,
   });
 
+  // C-1 / H-1: RoomHub に当事者情報と未承認状態を登録してから ring 通知
+  await registerActiveCall(c.env, {
+    callId,
+    callerKind,
+    callerId,
+    calleeKind,
+    calleeId,
+  });
+
   const session: CallSessionInfo = {
     callId,
     callerKind,
@@ -105,10 +184,8 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
     startedAt: nowIso,
   };
 
-  // 着信側へ WebSocket で即時通知
   c.executionCtx.waitUntil(sendRealtimeToTarget(c.env, { type: "call:ring", call: session }, calleeKind, calleeId));
 
-  // 実家 → 家族への発信時は Web Push & Discord/LINE/Slack にも通知して着信を逃さない
   if (calleeKind === "user") {
     const joinUrl = `${origin}/family?call=${encodeURIComponent(callId)}`;
     c.executionCtx.waitUntil(
@@ -122,7 +199,7 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
           c.env,
           "call",
           `📞 ${callerName}からテレビ電話の着信（${calleeName}さん宛）`,
-          `こちらから応答できます: ${joinUrl}`
+          `応答URL: ${joinUrl}`
         ),
       ])
     );
@@ -131,12 +208,17 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
   return c.json({ ok: true, call: session }, 201);
 });
 
-// 進行中の通話情報を取得（通知タップで開いた家族が合流するとき用）
+// H-1: 進行中通話の取得（当事者または管理者のみ許可）
 callRoutes.get("/:id", requireAuth({ allowDevice: true, allowUser: true }), async (c) => {
+  const principal = c.get("principal")!;
   const id = c.req.param("id");
   const db = getDb(c.env.DB);
   const log = await db.select().from(callLogs).where(eq(callLogs.id, id)).get();
   if (!log) return c.json({ error: "NotFound" }, 404);
+
+  if (!isCallParticipant(principal, log)) {
+    return c.json({ error: "Forbidden", message: "この通話へのアクセス権限がありません" }, 403);
+  }
 
   const iceServers = await generateIceServers(c.env);
   let callerName = "実家タブレット";
@@ -174,31 +256,53 @@ callRoutes.get("/:id", requireAuth({ allowDevice: true, allowUser: true }), asyn
   return c.json({ call: session, status: log.status });
 });
 
-// 通話終了
+// H-1: 通話終了（当事者または管理者のみ許可、列挙ステータスのみ受理、当事者のみへ通知）
 callRoutes.post("/:id/end", requireAuth({ allowDevice: true, allowUser: true }), async (c) => {
+  const principal = c.get("principal")!;
   const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => ({}))) as { status?: string };
   const db = getDb(c.env.DB);
-  const nowIso = new Date().toISOString();
+  const log = await db.select().from(callLogs).where(eq(callLogs.id, id)).get();
+  if (!log) return c.json({ error: "NotFound" }, 404);
 
-  await db
-    .update(callLogs)
-    .set({
-      status: body.status || "ended",
-      endedAt: nowIso,
-    })
-    .where(eq(callLogs.id, id))
-    .run();
+  if (!isCallParticipant(principal, log)) {
+    return c.json({ error: "Forbidden", message: "この通話を操作する権限がありません" }, 403);
+  }
 
-  c.executionCtx.waitUntil(broadcastEvent(c.env, { type: "call:hangup", callId: id }));
+  const body = (await c.req.json().catch(() => ({}))) as { status?: string };
+  const nextStatus = body.status && VALID_END_STATUSES.has(body.status) ? body.status : "ended";
+
+  if (!log.endedAt) {
+    await db
+      .update(callLogs)
+      .set({
+        status: nextStatus,
+        endedAt: new Date().toISOString(),
+      })
+      .where(eq(callLogs.id, id))
+      .run();
+  }
+
+  c.executionCtx.waitUntil(endActiveCall(c.env, id));
   return c.json({ ok: true });
 });
 
-// 通話履歴一覧
+// H-1: 通話履歴一覧（管理者は全件、一般家族は自分が当事者の通話のみ閲覧可能）
 callRoutes.get("/", requireAuth({ allowUser: true }), async (c) => {
+  const principal = c.get("principal")!;
+  if (principal.kind !== "user") return c.json({ error: "Forbidden" }, 403);
+
   const db = getDb(c.env.DB);
-  const rows = await db.select().from(callLogs).orderBy(desc(callLogs.startedAt)).limit(30).all();
-  const list: CallLogItem[] = rows.map((r) => ({
+  const rows = await db.select().from(callLogs).orderBy(desc(callLogs.startedAt)).limit(50).all();
+  const filtered =
+    principal.user.role === "admin"
+      ? rows
+      : rows.filter(
+          (r) =>
+            (r.callerType === "user" && r.callerId === principal.user.id) ||
+            (r.calleeType === "user" && r.calleeId === principal.user.id)
+        );
+
+  const list: CallLogItem[] = filtered.slice(0, 30).map((r) => ({
     id: r.id,
     callerType: r.callerType,
     callerId: r.callerId,

@@ -24,6 +24,7 @@ interface IntegrationsApiResponse {
         notifyOnCheckin: boolean;
         notifyOnCall: boolean;
         notifyOnMessage: boolean;
+        includeMessageBody: boolean;
       };
     };
     line: {
@@ -32,9 +33,11 @@ interface IntegrationsApiResponse {
         channelAccessToken: string;
         channelSecret: string;
         targetId: string;
+        allowedSourceIds: string;
         notifyOnCheckin: boolean;
         notifyOnCall: boolean;
         notifyOnMessage: boolean;
+        includeMessageBody: boolean;
       };
     };
     slack: {
@@ -42,9 +45,11 @@ interface IntegrationsApiResponse {
       config: {
         webhookUrl: string;
         signingSecret: string;
+        allowedChannelIds: string;
         notifyOnCheckin: boolean;
         notifyOnCall: boolean;
         notifyOnMessage: boolean;
+        includeMessageBody: boolean;
       };
     };
   };
@@ -500,6 +505,37 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               placeholder="通知先 Group ID / User ID"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
+            <input
+              type="text"
+              value={line.config.allowedSourceIds}
+              onChange={(e) =>
+                setData({
+                  ...data,
+                  integrations: {
+                    ...data.integrations,
+                    line: { ...line, config: { ...line.config, allowedSourceIds: e.target.value } },
+                  },
+                })
+              }
+              placeholder="受信許可する送信元ID (カンマ区切り・空欄は通知先IDのみ)"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+              <input
+                type="checkbox"
+                checked={line.config.includeMessageBody}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      line: { ...line, config: { ...line.config, includeMessageBody: e.target.checked } },
+                    },
+                  })
+                }
+              />
+              通知に伝言本文を含める（既定OFF）
+            </label>
             <button
               type="button"
               onClick={() => copy(data.webhooks.line)}
@@ -574,6 +610,37 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               placeholder="Signing Secret (Events API用)"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
+            <input
+              type="text"
+              value={slack.config.allowedChannelIds}
+              onChange={(e) =>
+                setData({
+                  ...data,
+                  integrations: {
+                    ...data.integrations,
+                    slack: { ...slack, config: { ...slack.config, allowedChannelIds: e.target.value } },
+                  },
+                })
+              }
+              placeholder="受信許可する Slack チャンネルID (例: C0123456)"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+              <input
+                type="checkbox"
+                checked={slack.config.includeMessageBody}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      slack: { ...slack, config: { ...slack.config, includeMessageBody: e.target.checked } },
+                    },
+                  })
+                }
+              />
+              通知に伝言本文を含める（既定OFF）
+            </label>
             <button
               type="button"
               onClick={() => copy(data.webhooks.slack)}

@@ -2,9 +2,16 @@ import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { SetupSchema } from "@shared/schemas";
 import type { AppBindings } from "../env";
-import { getDb, householdSettings, sessions, users } from "../db";
-import { generateId, generateToken, hashPassword, sha256Hex } from "../lib/crypto";
+import { getDb, householdSettings } from "../db";
+import {
+  generateId,
+  generateToken,
+  hashPassword,
+  sha256Hex,
+  timingSafeEqualStr,
+} from "../lib/crypto";
 import { setSessionCookie } from "../lib/auth";
+import { checkRateLimit } from "../lib/realtime";
 
 export const setupRoutes = new Hono<AppBindings>();
 
@@ -18,10 +25,17 @@ setupRoutes.get("/status", async (c) => {
   return c.json({
     initialized: Boolean(household),
     householdName: household?.householdName ?? null,
+    requiresSetupToken: Boolean(c.env.SETUP_TOKEN?.trim()),
   });
 });
 
 setupRoutes.post("/", async (c) => {
+  const clientIp = c.req.header("cf-connecting-ip") ?? "unknown";
+  const rl = await checkRateLimit(c.env, `setup:${clientIp}`, 10, 600);
+  if (!rl.allowed) {
+    return c.json({ error: "TooManyRequests", message: "しばらく時間をおいて再度お試しください" }, 429);
+  }
+
   const db = getDb(c.env.DB);
   const existing = await db
     .select()
@@ -39,44 +53,55 @@ setupRoutes.post("/", async (c) => {
     return c.json({ error: "ValidationError", details: parsed.error.flatten() }, 400);
   }
 
+  // H-4: 環境変数 SETUP_TOKEN が設定されている場合は必須検証
+  const requiredToken = c.env.SETUP_TOKEN?.trim();
+  if (requiredToken) {
+    const provided = parsed.data.setupToken?.trim() ?? "";
+    if (!provided || !timingSafeEqualStr(requiredToken, provided)) {
+      return c.json(
+        { error: "InvalidSetupToken", message: "初期セットアップトークンが正しくありません" },
+        403
+      );
+    }
+  }
+
   const now = new Date().toISOString();
   const data = parsed.data;
   const userId = generateId("usr");
+  const sessionId = generateId("ses");
   const passwordHash = await hashPassword(data.adminPassword);
-
-  await db.insert(householdSettings).values({
-    id: "default",
-    householdName: data.householdName,
-    locationName: data.locationName,
-    lat: data.lat,
-    lon: data.lon,
-    timezone: c.env.TIMEZONE ?? "Asia/Tokyo",
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await db.insert(users).values({
-    id: userId,
-    email: data.adminEmail.toLowerCase(),
-    name: data.adminName,
-    role: "admin",
-    passwordHash,
-    canCall: 1,
-    canAutoAnswer: 1,
-    createdAt: now,
-  });
-
   const rawSessionToken = generateToken(32);
   const tokenHash = await sha256Hex(rawSessionToken);
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const emailLower = data.adminEmail.toLowerCase();
 
-  await db.insert(sessions).values({
-    id: generateId("ses"),
-    userId,
-    tokenHash,
-    expiresAt,
-    createdAt: now,
-  });
+  // H-4: D1 batch による原子的初期化（並行リクエスト時は PRIMARY KEY 制約で片方が失敗）
+  try {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO household_settings (id, household_name, location_name, lat, lon, timezone, created_at, updated_at)
+         VALUES ('default', ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        data.householdName,
+        data.locationName,
+        data.lat,
+        data.lon,
+        c.env.TIMEZONE ?? "Asia/Tokyo",
+        now,
+        now
+      ),
+      c.env.DB.prepare(
+        `INSERT INTO users (id, email, name, role, password_hash, can_call, can_auto_answer, created_at)
+         VALUES (?, ?, ?, 'admin', ?, 1, 0, ?)`
+      ).bind(userId, emailLower, data.adminName, passwordHash, now),
+      c.env.DB.prepare(
+        `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).bind(sessionId, userId, tokenHash, expiresAt, now),
+    ]);
+  } catch {
+    return c.json({ error: "AlreadyInitialized", message: "初期セットアップは既に完了しています" }, 409);
+  }
 
   setSessionCookie(c, rawSessionToken);
 
@@ -85,7 +110,7 @@ setupRoutes.post("/", async (c) => {
       ok: true,
       user: {
         id: userId,
-        email: data.adminEmail.toLowerCase(),
+        email: emailLower,
         name: data.adminName,
         role: "admin",
       },

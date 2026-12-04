@@ -6,6 +6,7 @@ import type { AppBindings } from "../env";
 import { calendarEvents, checkins, devices, getDb, householdSettings, messages, photos, users } from "../db";
 import { requireAuth } from "../lib/auth";
 import { fetchWeather } from "../lib/weather";
+import { buildSignedMediaUrl } from "../lib/security";
 import { isDeviceOnline, parseDeviceSettings } from "./devices";
 
 export const dashboardRoutes = new Hono<AppBindings>();
@@ -87,6 +88,36 @@ dashboardRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiSc
     db.select().from(users).where(eq(users.canCall, 1)).orderBy(asc(users.createdAt)).all(),
   ]);
 
+  const signedMessages = await Promise.all(
+    messageRows.map(async (m) => ({
+      id: m.id,
+      senderUserId: m.senderUserId,
+      senderName: m.senderName,
+      source: m.source as DashboardPayload["messages"][number]["source"],
+      type: (m.type === "audio" ? "audio" : "text") as "audio" | "text",
+      audioUrl: m.audioR2Key ? await buildSignedMediaUrl(m.audioR2Key, c.env.APP_SECRET) : null,
+      audioMime: m.audioMime,
+      audioDurationSec: m.audioDurationSec,
+      transcriptText: m.transcriptText,
+      transcriptStatus: m.transcriptStatus as DashboardPayload["messages"][number]["transcriptStatus"],
+      readAt: m.readAt,
+      readByDeviceId: m.readByDeviceId,
+      createdAt: m.createdAt,
+    }))
+  );
+
+  const signedPhotos = await Promise.all(
+    photoRows.map(async (p) => ({
+      id: p.id,
+      source: p.source as DashboardPayload["photos"][number]["source"],
+      url: await buildSignedMediaUrl(p.r2Key, c.env.APP_SECRET),
+      caption: p.caption,
+      uploadedBy: p.uploadedBy,
+      enabled: Boolean(p.enabled),
+      createdAt: p.createdAt,
+    }))
+  );
+
   const payload: DashboardPayload = {
     household: {
       id: household.id,
@@ -112,30 +143,8 @@ dashboardRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiSc
       createdAt: e.createdAt,
       updatedAt: e.updatedAt,
     })),
-    messages: messageRows.map((m) => ({
-      id: m.id,
-      senderUserId: m.senderUserId,
-      senderName: m.senderName,
-      source: m.source as DashboardPayload["messages"][number]["source"],
-      type: m.type === "audio" ? "audio" : "text",
-      audioUrl: m.audioR2Key ? `/api/v1/media/${m.audioR2Key}` : null,
-      audioMime: m.audioMime,
-      audioDurationSec: m.audioDurationSec,
-      transcriptText: m.transcriptText,
-      transcriptStatus: m.transcriptStatus as DashboardPayload["messages"][number]["transcriptStatus"],
-      readAt: m.readAt,
-      readByDeviceId: m.readByDeviceId,
-      createdAt: m.createdAt,
-    })),
-    photos: photoRows.map((p) => ({
-      id: p.id,
-      source: p.source as DashboardPayload["photos"][number]["source"],
-      url: `/api/v1/media/${p.r2Key}`,
-      caption: p.caption,
-      uploadedBy: p.uploadedBy,
-      enabled: Boolean(p.enabled),
-      createdAt: p.createdAt,
-    })),
+    messages: signedMessages,
+    photos: signedPhotos,
     contacts: contactRows.map((u) => ({
       id: u.id,
       name: u.name,

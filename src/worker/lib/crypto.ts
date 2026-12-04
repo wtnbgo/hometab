@@ -1,5 +1,9 @@
 const PBKDF2_ITERATIONS = 100_000;
 
+// 存在しないメールアドレスでも同じ計算時間を消費するためのダミー PBKDF2 ハッシュ
+const DUMMY_PASSWORD_HASH =
+  "pbkdf2$100000$00112233445566778899aabbccddeeff$00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -12,13 +16,29 @@ function hexToBytes(hex: string): Uint8Array {
   return bytes;
 }
 
-function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+export function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) {
     diff |= a[i] ^ b[i];
   }
   return diff === 0;
+}
+
+export function timingSafeEqualStr(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) {
+    // 長さ不一致時も一定量の演算を行う
+    let dummy = 0;
+    const len = Math.max(ab.length, bb.length);
+    for (let i = 0; i < len; i++) {
+      dummy |= (ab[i % Math.max(1, ab.length)] ?? 0) ^ (bb[i % Math.max(1, bb.length)] ?? 0);
+    }
+    return dummy === -1;
+  }
+  return timingSafeEqualBytes(ab, bb);
 }
 
 export function generateId(prefix = ""): string {
@@ -92,5 +112,16 @@ export async function verifyPassword(password: string, stored: string): Promise<
     keyMaterial,
     expected.length * 8
   );
-  return timingSafeEqual(new Uint8Array(derived), expected);
+  return timingSafeEqualBytes(new Uint8Array(derived), expected);
+}
+
+export async function verifyPasswordConstantTime(
+  password: string,
+  storedHash: string | null
+): Promise<boolean> {
+  if (!storedHash) {
+    await verifyPassword(password, DUMMY_PASSWORD_HASH);
+    return false;
+  }
+  return verifyPassword(password, storedHash);
 }

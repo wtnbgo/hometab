@@ -7,6 +7,8 @@ import {
   Moon,
   Phone,
   RefreshCw,
+  Shield,
+  ShieldOff,
   Sun,
   Volume2,
   VolumeX,
@@ -236,6 +238,24 @@ export function KioskPage() {
       setActiveCall({ session: res.call, direction: "outgoing" });
     } catch (err) {
       showToast(err instanceof Error ? err.message : `${contactName}さんへの発信に失敗しました`);
+    }
+  };
+
+  const handleToggleAutoAnswer = async () => {
+    recordInteraction();
+    const next = !settings.allowAutoAnswer;
+    try {
+      const res = await apiFetch<{ settings: KioskSettings }>("/api/v1/devices/self/privacy", {
+        method: "PATCH",
+        useDeviceToken: true,
+        body: JSON.stringify({ allowAutoAnswer: next }),
+      });
+      setDashboard((prev) =>
+        prev && prev.device ? { ...prev, device: { ...prev.device, settings: res.settings } } : prev
+      );
+      showToast(next ? "見守り自動応答をオンにしました" : "自動応答を停止しました（ボタンを押した時だけつながります）");
+    } catch {
+      showToast("設定の変更に失敗しました");
     }
   };
 
@@ -628,6 +648,18 @@ export function KioskPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleToggleAutoAnswer()}
+            className={`flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-base font-bold transition ${
+              settings.allowAutoAnswer
+                ? "bg-amber-100 text-amber-900 hover:bg-amber-200"
+                : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+            }`}
+          >
+            {settings.allowAutoAnswer ? <Shield className="h-5 w-5" /> : <ShieldOff className="h-5 w-5" />}
+            {settings.allowAutoAnswer ? "自動応答ON" : "自動応答OFF"}
+          </button>
           <button
             type="button"
             onClick={() => void loadDashboard()}

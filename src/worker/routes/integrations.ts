@@ -1,6 +1,9 @@
 import { Hono } from "hono";
 import type { AppBindings } from "../env";
+import { getDb, oauthStates } from "../db";
+import { generateToken, sha256Hex } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
+import { validateExternalUrl } from "../lib/security";
 import {
   getIntegration,
   maskSecret,
@@ -26,13 +29,15 @@ const VALID_PROVIDERS: IntegrationProviderId[] = [
   "slack",
 ];
 
+const DISCORD_ALLOWED_HOSTS = ["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"];
+const SLACK_ALLOWED_HOSTS = ["hooks.slack.com"];
+
 function isProvider(v: string): v is IntegrationProviderId {
   return VALID_PROVIDERS.includes(v as IntegrationProviderId);
 }
 
 integrationAdminRoutes.use("*", requireAuth({ adminOnly: true }));
 
-// 全連携プロバイダの状態とマスク済み設定を取得
 integrationAdminRoutes.get("/", async (c) => {
   const origin = new URL(c.req.url).origin;
   const [gcal, gdrive, discord, line, slack] = await Promise.all([
@@ -81,6 +86,7 @@ integrationAdminRoutes.get("/", async (c) => {
           notifyOnCheckin: discord.config.notifyOnCheckin !== false,
           notifyOnCall: discord.config.notifyOnCall !== false,
           notifyOnMessage: discord.config.notifyOnMessage !== false,
+          includeMessageBody: Boolean(discord.config.includeMessageBody),
         },
       },
       line: {
@@ -90,9 +96,11 @@ integrationAdminRoutes.get("/", async (c) => {
           channelAccessToken: maskSecret(line.config.channelAccessToken),
           channelSecret: maskSecret(line.config.channelSecret),
           targetId: line.config.targetId ?? "",
+          allowedSourceIds: line.config.allowedSourceIds ?? "",
           notifyOnCheckin: line.config.notifyOnCheckin !== false,
           notifyOnCall: line.config.notifyOnCall !== false,
           notifyOnMessage: line.config.notifyOnMessage !== false,
+          includeMessageBody: Boolean(line.config.includeMessageBody),
         },
       },
       slack: {
@@ -101,16 +109,18 @@ integrationAdminRoutes.get("/", async (c) => {
         config: {
           webhookUrl: maskSecret(slack.config.webhookUrl),
           signingSecret: maskSecret(slack.config.signingSecret),
+          allowedChannelIds: slack.config.allowedChannelIds ?? "",
           notifyOnCheckin: slack.config.notifyOnCheckin !== false,
           notifyOnCall: slack.config.notifyOnCall !== false,
           notifyOnMessage: slack.config.notifyOnMessage !== false,
+          includeMessageBody: Boolean(slack.config.includeMessageBody),
         },
       },
     },
   });
 });
 
-// 連携設定の保存（暗号化保存）
+// 連携設定の保存（M-4 URL 事前検証 + H-9 APP_SECRET 厳格化）
 integrationAdminRoutes.put("/:provider", async (c) => {
   const provider = c.req.param("provider");
   if (!isProvider(provider)) {
@@ -124,7 +134,46 @@ integrationAdminRoutes.put("/:provider", async (c) => {
 
   if (!body) return c.json({ error: "ValidationError" }, 400);
 
-  await saveIntegration(c.env, provider, Boolean(body.enabled), body.config ?? {});
+  const cfg = body.config ?? {};
+  try {
+    if (
+      provider === "google_calendar" &&
+      typeof cfg.icalUrl === "string" &&
+      cfg.icalUrl.trim().length > 0
+    ) {
+      validateExternalUrl(cfg.icalUrl);
+    }
+    if (
+      provider === "discord" &&
+      typeof cfg.webhookUrl === "string" &&
+      cfg.webhookUrl.trim().length > 0 &&
+      !cfg.webhookUrl.startsWith("••••")
+    ) {
+      validateExternalUrl(cfg.webhookUrl, { allowedHosts: DISCORD_ALLOWED_HOSTS });
+    }
+    if (
+      provider === "slack" &&
+      typeof cfg.webhookUrl === "string" &&
+      cfg.webhookUrl.trim().length > 0 &&
+      !cfg.webhookUrl.startsWith("••••")
+    ) {
+      validateExternalUrl(cfg.webhookUrl, { allowedHosts: SLACK_ALLOWED_HOSTS });
+    }
+  } catch (err) {
+    return c.json(
+      { error: "InvalidUrl", message: err instanceof Error ? err.message : "URL が不正です" },
+      400
+    );
+  }
+
+  try {
+    await saveIntegration(c.env, provider, Boolean(body.enabled), cfg);
+  } catch (err) {
+    return c.json(
+      { error: "SecretError", message: err instanceof Error ? err.message : "暗号化保存に失敗しました" },
+      400
+    );
+  }
   return c.json({ ok: true });
 });
 
@@ -150,7 +199,7 @@ integrationAdminRoutes.post("/:provider/sync", async (c) => {
 
     const result = await dispatchChatNotifications(
       c.env,
-      "message",
+      "checkin",
       "HomeTab テスト通知",
       "外部サービス連携の接続テストに成功しました！"
     );
@@ -163,13 +212,31 @@ integrationAdminRoutes.post("/:provider/sync", async (c) => {
   }
 });
 
-// Google OAuth 2.0 認可URL生成（Google カレンダー＆ドライブ共通）
+// H-3: Google OAuth 2.0 認可 URL 生成（管理者セッション紐付きランダム state を D1 へ保存）
 integrationAdminRoutes.get("/google/oauth-url", async (c) => {
+  const principal = c.get("principal")!;
+  if (principal.kind !== "user") return c.json({ error: "Forbidden" }, 403);
+
   const target = c.req.query("target") === "google_drive" ? "google_drive" : "google_calendar";
   const saved = await getIntegration(c.env, target);
   if (!saved.config.clientId) {
     return c.json({ error: "NotConfigured", message: "先に Google Client ID / Client Secret を保存してください" }, 400);
   }
+
+  const rawState = generateToken(32);
+  const stateHash = await sha256Hex(rawState);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+
+  const db = getDb(c.env.DB);
+  await db.insert(oauthStates).values({
+    stateHash,
+    userId: principal.user.id,
+    provider: target,
+    expiresAt,
+    usedAt: null,
+    createdAt: now.toISOString(),
+  });
 
   const origin = new URL(c.req.url).origin;
   const redirectUri = `${origin}/api/v1/integrations/google/callback`;
@@ -185,20 +252,45 @@ integrationAdminRoutes.get("/google/oauth-url", async (c) => {
   authUrl.searchParams.set("access_type", "offline");
   authUrl.searchParams.set("prompt", "consent");
   authUrl.searchParams.set("scope", scope);
-  authUrl.searchParams.set("state", target);
+  authUrl.searchParams.set("state", rawState);
 
   return c.json({ url: authUrl.toString() });
 });
 
-// Google OAuth 2.0 コールバック
+// H-3: Google OAuth 2.0 コールバック（管理者認証 + state 照合・原子的1回消費を必須化）
 integrationPublicRoutes.get("/google/callback", async (c) => {
-  const code = c.req.query("code");
-  const state = c.req.query("state") === "google_drive" ? "google_drive" : "google_calendar";
-  if (!code) {
-    return c.redirect("/admin?tab=integrations&error=oauth_cancelled");
+  const principal = c.get("principal");
+  if (!principal || principal.kind !== "user" || principal.user.role !== "admin") {
+    return c.json({ error: "Forbidden", message: "管理者セッションが必要です" }, 403);
   }
 
-  const saved = await getIntegration(c.env, state);
+  const code = c.req.query("code");
+  const rawState = c.req.query("state");
+  if (!code || !rawState) {
+    return c.redirect("/admin?tab=integrations&error=oauth_invalid_state");
+  }
+
+  const stateHash = await sha256Hex(rawState);
+  const nowIso = new Date().toISOString();
+
+  const consumed = await c.env.DB.prepare(
+    `UPDATE oauth_states
+       SET used_at = ?
+     WHERE state_hash = ?
+       AND user_id = ?
+       AND used_at IS NULL
+       AND expires_at > ?
+     RETURNING provider`
+  )
+    .bind(nowIso, stateHash, principal.user.id, nowIso)
+    .first<{ provider: string }>();
+
+  if (!consumed) {
+    return c.redirect("/admin?tab=integrations&error=oauth_state_mismatch");
+  }
+
+  const provider = consumed.provider === "google_drive" ? "google_drive" : "google_calendar";
+  const saved = await getIntegration(c.env, provider);
   if (!saved.config.clientId || !saved.config.clientSecret) {
     return c.redirect("/admin?tab=integrations&error=missing_client");
   }
@@ -213,9 +305,9 @@ integrationPublicRoutes.get("/google/callback", async (c) => {
       redirectUri
     );
     if (tokens.refreshToken) {
-      await saveIntegration(c.env, state, true, { refreshToken: tokens.refreshToken });
+      await saveIntegration(c.env, provider, true, { refreshToken: tokens.refreshToken });
     }
-    return c.redirect("/admin?tab=integrations&connected=" + state);
+    return c.redirect(`/admin?tab=integrations&connected=${provider}`);
   } catch {
     return c.redirect("/admin?tab=integrations&error=oauth_exchange_failed");
   }

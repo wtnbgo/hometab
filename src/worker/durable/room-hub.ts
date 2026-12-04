@@ -2,39 +2,170 @@ import { DurableObject } from "cloudflare:workers";
 import type { RealtimeEvent } from "@shared/types";
 import type { Env } from "../env";
 
-interface SocketMeta {
+export interface SocketMeta {
   kind: "device" | "user";
   id: string;
   name: string;
+  sessionId?: string;
 }
 
-interface TargetedBroadcastBody {
-  event: RealtimeEvent;
-  targetKind?: "device" | "user";
-  targetId?: string;
+export interface ActiveCallRecord {
+  callId: string;
+  callerKind: "device" | "user";
+  callerId: string;
+  calleeKind: "device" | "user";
+  calleeId: string;
+  accepted: boolean;
+  createdAt: number;
 }
+
+interface WsTicketRecord {
+  kind: "device" | "user";
+  id: string;
+  name: string;
+  sessionId?: string;
+  expiresAt: number;
+}
+
+interface RateLimitBucket {
+  count: number;
+  resetAt: number;
+}
+
+const MAX_WS_MESSAGE_BYTES = 64 * 1024;
+const CALL_RING_TTL_MS = 3 * 60 * 1000;
+const CALL_ACTIVE_TTL_MS = 4 * 60 * 60 * 1000;
 
 /**
  * RoomHub Durable Object
- * - リアルタイムイベント配信（新着伝言、既読、おはよう確認、設定変更）
- * - WebRTC ビデオ通話シグナリング中継（call:ring / accept / reject / hangup / signal）
+ * - リアルタイムイベント配信・プレゼンス管理
+ * - 通話状態機械 & 当事者限定 WebRTC シグナリング（C-1 / H-1 対策）
+ * - ログアウト/削除時の即時 WebSocket 切断（H-7 対策）
+ * - 短命ワンタイム WebSocket チケット発行・消費（M-2 対策）
+ * - レートリミット（H-6 対策）
  */
 export class RoomHub extends DurableObject<Env> {
+  private activeCalls = new Map<string, ActiveCallRecord>();
+  private wsTickets = new Map<string, WsTicketRecord>();
+  private rateLimits = new Map<string, RateLimitBucket>();
+  private socketRate = new WeakMap<WebSocket, { count: number; resetAt: number }>();
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
+    // 1. 全接続へブロードキャスト
     if (url.pathname === "/broadcast" && request.method === "POST") {
       const payload = (await request.json()) as RealtimeEvent;
       this.broadcast(payload);
       return new Response("ok");
     }
 
+    // 2. 対象ピア限定送信
     if (url.pathname === "/send" && request.method === "POST") {
-      const body = (await request.json()) as TargetedBroadcastBody;
+      const body = (await request.json()) as {
+        event: RealtimeEvent;
+        targetKind?: "device" | "user";
+        targetId?: string;
+      };
       this.sendToTarget(body.event, body.targetKind, body.targetId);
       return new Response("ok");
     }
 
+    // 3. 通話セッション登録（必ず REST API で許可検証後に呼ばれる）
+    if (url.pathname === "/calls/register" && request.method === "POST") {
+      this.pruneCalls();
+      const body = (await request.json()) as Omit<ActiveCallRecord, "accepted" | "createdAt">;
+      this.activeCalls.set(body.callId, {
+        ...body,
+        accepted: false,
+        createdAt: Date.now(),
+      });
+      return new Response("ok");
+    }
+
+    // 4. 通話セッション終了（当事者のみへ hangup 送信）
+    if (url.pathname === "/calls/end" && request.method === "POST") {
+      const body = (await request.json()) as { callId: string };
+      const call = this.activeCalls.get(body.callId);
+      this.activeCalls.delete(body.callId);
+      if (call) {
+        const ev: RealtimeEvent = { type: "call:hangup", callId: call.callId };
+        this.sendToTarget(ev, call.callerKind, call.callerId);
+        this.sendToTarget(ev, call.calleeKind, call.calleeId);
+      }
+      return new Response("ok");
+    }
+
+    // 5. セッション失効・ユーザー削除・端末削除時の即時切断（H-7）
+    if (url.pathname === "/disconnect" && request.method === "POST") {
+      const body = (await request.json()) as {
+        kind: "device" | "user";
+        id: string;
+        sessionId?: string;
+      };
+      let closed = 0;
+      for (const ws of this.ctx.getWebSockets()) {
+        const meta = ws.deserializeAttachment() as SocketMeta | null;
+        if (!meta || meta.kind !== body.kind || meta.id !== body.id) continue;
+        if (body.sessionId && meta.sessionId !== body.sessionId) continue;
+        try {
+          ws.close(4001, "Session revoked");
+          closed++;
+        } catch {
+          // ignore
+        }
+      }
+      return Response.json({ closed });
+    }
+
+    // 6. 短命ワンタイム WebSocket チケット発行（M-2）
+    if (url.pathname === "/tickets/issue" && request.method === "POST") {
+      this.pruneTickets();
+      const body = (await request.json()) as Omit<WsTicketRecord, "expiresAt">;
+      const ticketBytes = new Uint8Array(24);
+      crypto.getRandomValues(ticketBytes);
+      const ticket = Array.from(ticketBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      this.wsTickets.set(ticket, {
+        ...body,
+        expiresAt: Date.now() + 30_000,
+      });
+      return Response.json({ ticket, expiresInSec: 30 });
+    }
+
+    // 7. ワンタイム WebSocket チケット消費
+    if (url.pathname === "/tickets/consume" && request.method === "POST") {
+      this.pruneTickets();
+      const body = (await request.json()) as { ticket?: string };
+      if (!body.ticket) return Response.json({ ok: false }, { status: 400 });
+      const rec = this.wsTickets.get(body.ticket);
+      this.wsTickets.delete(body.ticket);
+      if (!rec || rec.expiresAt < Date.now()) {
+        return Response.json({ ok: false }, { status: 401 });
+      }
+      return Response.json({ ok: true, meta: rec });
+    }
+
+    // 8. レートリミット（H-6）
+    if (url.pathname === "/ratelimit/check" && request.method === "POST") {
+      const body = (await request.json()) as { key: string; limit: number; windowSec: number };
+      const now = Date.now();
+      const existing = this.rateLimits.get(body.key);
+      if (!existing || existing.resetAt <= now) {
+        this.rateLimits.set(body.key, { count: 1, resetAt: now + body.windowSec * 1000 });
+        return Response.json({ allowed: true, remaining: Math.max(0, body.limit - 1) });
+      }
+      if (existing.count >= body.limit) {
+        return Response.json({
+          allowed: false,
+          remaining: 0,
+          retryAfterSec: Math.ceil((existing.resetAt - now) / 1000),
+        });
+      }
+      existing.count += 1;
+      return Response.json({ allowed: true, remaining: Math.max(0, body.limit - existing.count) });
+    }
+
+    // 9. WebSocket アップグレード
     if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
@@ -43,6 +174,7 @@ export class RoomHub extends DurableObject<Env> {
         kind: url.searchParams.get("kind") === "device" ? "device" : "user",
         id: url.searchParams.get("id") ?? "unknown",
         name: url.searchParams.get("name") ?? "",
+        sessionId: url.searchParams.get("sessionId") ?? undefined,
       };
 
       this.ctx.acceptWebSocket(server);
@@ -65,64 +197,103 @@ export class RoomHub extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     if (typeof message !== "string") return;
+    if (message.length > MAX_WS_MESSAGE_BYTES) {
+      ws.close(1009, "Message too large");
+      return;
+    }
+
+    // 1接続あたりの送信頻度制限（5秒に40件まで）
+    const now = Date.now();
+    const bucket = this.socketRate.get(ws);
+    if (!bucket || bucket.resetAt <= now) {
+      this.socketRate.set(ws, { count: 1, resetAt: now + 5000 });
+    } else {
+      bucket.count += 1;
+      if (bucket.count > 40) return;
+    }
+
     const sender = ws.deserializeAttachment() as SocketMeta | null;
     try {
       const parsed = JSON.parse(message) as Record<string, unknown>;
       const type = parsed.type;
 
       if (type === "ping") {
-        ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+        ws.send(JSON.stringify({ type: "pong", ts: now }));
         return;
       }
 
-      if (!sender) return;
+      if (!sender || typeof parsed.callId !== "string") return;
 
-      // WebRTC シグナリング・通話制御イベントの安全なリレー（送信元IDはサーバ側で上書き）
-      if (type === "call:accept" && typeof parsed.callId === "string") {
-        this.broadcastExcept(ws, {
-          type: "call:accept",
-          callId: parsed.callId,
-          acceptorKind: sender.kind,
-          acceptorId: sender.id,
-        });
+      this.pruneCalls();
+      const call = this.activeCalls.get(parsed.callId);
+      if (!call) return;
+
+      const isCaller = sender.kind === call.callerKind && sender.id === call.callerId;
+      const isCallee = sender.kind === call.calleeKind && sender.id === call.calleeId;
+      if (!isCaller && !isCallee) {
+        // 当事者以外の操作はすべて拒否（H-1）
         return;
       }
 
-      if (type === "call:reject" && typeof parsed.callId === "string") {
-        this.broadcastExcept(ws, {
-          type: "call:reject",
-          callId: parsed.callId,
-          reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
-        });
+      const peerKind = isCaller ? call.calleeKind : call.callerKind;
+      const peerId = isCaller ? call.calleeId : call.callerId;
+
+      // 着信当事者のみが応答できる（C-1 / H-1）
+      if (type === "call:accept") {
+        if (!isCallee) return;
+        call.accepted = true;
+        this.sendToTarget(
+          {
+            type: "call:accept",
+            callId: call.callId,
+            acceptorKind: sender.kind,
+            acceptorId: sender.id,
+          },
+          call.callerKind,
+          call.callerId,
+          ws
+        );
         return;
       }
 
-      if (type === "call:hangup" && typeof parsed.callId === "string") {
-        this.broadcastExcept(ws, {
-          type: "call:hangup",
-          callId: parsed.callId,
-        });
+      if (type === "call:reject") {
+        this.activeCalls.delete(call.callId);
+        this.sendToTarget(
+          {
+            type: "call:reject",
+            callId: call.callId,
+            reason: typeof parsed.reason === "string" ? parsed.reason.slice(0, 120) : undefined,
+          },
+          peerKind,
+          peerId,
+          ws
+        );
         return;
       }
 
-      if (type === "call:signal" && typeof parsed.callId === "string" && parsed.signal) {
-        const targetKind =
-          parsed.targetKind === "device" || parsed.targetKind === "user" ? parsed.targetKind : undefined;
-        const targetId = typeof parsed.targetId === "string" ? parsed.targetId : undefined;
-        const relayEvent: RealtimeEvent = {
-          type: "call:signal",
-          callId: parsed.callId,
-          fromKind: sender.kind,
-          fromId: sender.id,
-          targetKind,
-          targetId,
-          signal: parsed.signal as Extract<RealtimeEvent, { type: "call:signal" }>["signal"],
-        };
-        if (targetKind && targetId) {
-          this.sendToTarget(relayEvent, targetKind, targetId, ws);
-        } else {
-          this.broadcastExcept(ws, relayEvent);
-        }
+      if (type === "call:hangup") {
+        this.activeCalls.delete(call.callId);
+        this.sendToTarget({ type: "call:hangup", callId: call.callId }, peerKind, peerId, ws);
+        return;
+      }
+
+      // SDP / ICE シグナリングは着信者が承認 (call.accepted === true) した後にのみ当事者間で中継（C-1 / H-1）
+      if (type === "call:signal" && parsed.signal) {
+        if (!call.accepted) return;
+        this.sendToTarget(
+          {
+            type: "call:signal",
+            callId: call.callId,
+            fromKind: sender.kind,
+            fromId: sender.id,
+            targetKind: peerKind,
+            targetId: peerId,
+            signal: parsed.signal as Extract<RealtimeEvent, { type: "call:signal" }>["signal"],
+          },
+          peerKind,
+          peerId,
+          ws
+        );
       }
     } catch {
       // ignore invalid messages
@@ -148,21 +319,26 @@ export class RoomHub extends DurableObject<Env> {
     }
   }
 
-  private broadcast(event: RealtimeEvent) {
-    const text = JSON.stringify(event);
-    for (const ws of this.ctx.getWebSockets()) {
-      try {
-        ws.send(text);
-      } catch {
-        // closed socket
+  private pruneCalls() {
+    const now = Date.now();
+    for (const [id, call] of this.activeCalls.entries()) {
+      const ttl = call.accepted ? CALL_ACTIVE_TTL_MS : CALL_RING_TTL_MS;
+      if (now - call.createdAt > ttl) {
+        this.activeCalls.delete(id);
       }
     }
   }
 
-  private broadcastExcept(exclude: WebSocket, event: RealtimeEvent) {
+  private pruneTickets() {
+    const now = Date.now();
+    for (const [ticket, rec] of this.wsTickets.entries()) {
+      if (rec.expiresAt <= now) this.wsTickets.delete(ticket);
+    }
+  }
+
+  private broadcast(event: RealtimeEvent) {
     const text = JSON.stringify(event);
     for (const ws of this.ctx.getWebSockets()) {
-      if (ws === exclude) continue;
       try {
         ws.send(text);
       } catch {

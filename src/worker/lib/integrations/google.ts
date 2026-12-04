@@ -2,20 +2,33 @@ import { and, eq } from "drizzle-orm";
 import type { Env } from "../../env";
 import { calendarEvents, getDb, photos } from "../../db";
 import { generateId } from "../crypto";
+import {
+  detectSafeImageFormat,
+  fetchSafeExternal,
+  readResponseBytesWithLimit,
+} from "../security";
 import { parseIcal } from "./ical";
 import { getIntegration } from "./store";
 
+const MAX_ICAL_BYTES = 2 * 1024 * 1024; // 2MB
+const MAX_DRIVE_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB
+
 async function exchangeRefreshToken(clientId: string, clientSecret: string, refreshToken: string): Promise<string> {
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
-      grant_type: "refresh_token",
-    }),
-  });
+  const res = await fetchSafeExternal(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: refreshToken,
+        grant_type: "refresh_token",
+      }),
+    },
+    { allowedHosts: ["oauth2.googleapis.com"] },
+    10_000
+  );
   if (!res.ok) {
     throw new Error(`Google OAuth トークン更新に失敗しました (${res.status})`);
   }
@@ -30,17 +43,22 @@ export async function exchangeGoogleAuthCode(
   code: string,
   redirectUri: string
 ): Promise<{ refreshToken: string | null; accessToken: string }> {
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: clientId,
-      client_secret: clientSecret,
-      code,
-      redirect_uri: redirectUri,
-      grant_type: "authorization_code",
-    }),
-  });
+  const res = await fetchSafeExternal(
+    "https://oauth2.googleapis.com/token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+      }),
+    },
+    { allowedHosts: ["oauth2.googleapis.com"] },
+    10_000
+  );
   if (!res.ok) {
     throw new Error(`Google OAuth コード交換に失敗しました (${res.status})`);
   }
@@ -52,7 +70,7 @@ export async function exchangeGoogleAuthCode(
 }
 
 /**
- * Google カレンダー（iCal URL または OAuth2 Calendar API）を D1 に同期する。
+ * Google カレンダー（OAuth2 Calendar API または 非公開 iCal URL）を D1 に同期する。
  */
 export async function syncGoogleCalendar(env: Env): Promise<{ synced: number; mode: string }> {
   const { enabled, config } = await getIntegration(env, "google_calendar");
@@ -75,9 +93,12 @@ export async function syncGoogleCalendar(env: Env): Promise<{ synced: number; mo
     url.searchParams.set("timeMax", maxTime);
     url.searchParams.set("maxResults", "50");
 
-    const res = await fetch(url.toString(), {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const res = await fetchSafeExternal(
+      url.toString(),
+      { headers: { Authorization: `Bearer ${accessToken}` } },
+      { allowedHosts: ["www.googleapis.com"] },
+      10_000
+    );
     if (!res.ok) throw new Error(`Google Calendar API エラー (${res.status})`);
     const body = (await res.json()) as {
       items?: Array<{
@@ -136,11 +157,12 @@ export async function syncGoogleCalendar(env: Env): Promise<{ synced: number; mo
     return { synced, mode: "oauth2" };
   }
 
-  // 方式2: 非公開 iCal (.ics) URL 読み取り
+  // 方式2: 非公開 iCal (.ics) URL 読み取り（M-4 / M-6: HTTPS検証・リダイレクト禁止・2MB上限）
   if (config.icalUrl) {
-    const res = await fetch(config.icalUrl);
+    const res = await fetchSafeExternal(config.icalUrl, {}, {}, 10_000);
     if (!res.ok) throw new Error(`iCal URL の取得に失敗しました (${res.status})`);
-    const text = await res.text();
+    const rawBuf = await readResponseBytesWithLimit(res, MAX_ICAL_BYTES);
+    const text = new TextDecoder().decode(rawBuf);
     const parsedEvents = parseIcal(text).filter((e) => e.startAt >= minTime && e.startAt <= maxTime);
 
     let synced = 0;
@@ -215,14 +237,19 @@ export async function pushEventToGoogleCalendar(
       end: input.allDay ? { date: startDate } : { dateTime: endIso },
     };
 
-    const res = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
+    const res = await fetchSafeExternal(
+      `https://www.googleapis.com/calendar/v3/calendars/${calId}/events`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    });
+      { allowedHosts: ["www.googleapis.com"] },
+      10_000
+    );
 
     if (!res.ok) return null;
     const created = (await res.json()) as { id?: string };
@@ -233,7 +260,7 @@ export async function pushEventToGoogleCalendar(
 }
 
 /**
- * Google ドライブ共有フォルダの画像を R2 へキャッシュ同期する。
+ * Google ドライブ共有フォルダの画像を R2 へキャッシュ同期する（H-2/M-6: 実バイト検証 & ストリーム上限）。
  */
 export async function syncGoogleDrivePhotos(env: Env): Promise<{ synced: number }> {
   const { enabled, config } = await getIntegration(env, "google_drive");
@@ -242,16 +269,20 @@ export async function syncGoogleDrivePhotos(env: Env): Promise<{ synced: number 
   }
 
   const accessToken = await exchangeRefreshToken(config.clientId, config.clientSecret, config.refreshToken);
-  const q = `'${config.folderId.replace(/'/g, "")}' in parents and mimeType contains 'image/' and trashed = false`;
+  const safeFolderId = config.folderId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const q = `'${safeFolderId}' in parents and mimeType contains 'image/' and trashed = false`;
   const listUrl = new URL("https://www.googleapis.com/drive/v3/files");
   listUrl.searchParams.set("q", q);
   listUrl.searchParams.set("fields", "files(id,name,mimeType,createdTime)");
   listUrl.searchParams.set("orderBy", "createdTime desc");
   listUrl.searchParams.set("pageSize", "20");
 
-  const listRes = await fetch(listUrl.toString(), {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const listRes = await fetchSafeExternal(
+    listUrl.toString(),
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    { allowedHosts: ["www.googleapis.com"] },
+    10_000
+  );
   if (!listRes.ok) {
     throw new Error(`Google Drive API エラー (${listRes.status})`);
   }
@@ -271,33 +302,39 @@ export async function syncGoogleDrivePhotos(env: Env): Promise<{ synced: number 
       .get();
     if (existing) continue;
 
-    const dlRes = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    );
-    if (!dlRes.ok) continue;
+    try {
+      const dlRes = await fetchSafeExternal(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`,
+        { headers: { Authorization: `Bearer ${accessToken}` } },
+        { allowedHosts: ["www.googleapis.com"] },
+        15_000
+      );
+      if (!dlRes.ok) continue;
 
-    const buf = await dlRes.arrayBuffer();
-    if (buf.byteLength > 10 * 1024 * 1024) continue;
+      const buf = await readResponseBytesWithLimit(dlRes, MAX_DRIVE_IMAGE_BYTES);
+      const detected = detectSafeImageFormat(buf);
+      if (!detected) continue;
 
-    const photoId = generateId("pho");
-    const ext = file.mimeType.includes("png") ? "png" : file.mimeType.includes("webp") ? "webp" : "jpg";
-    const r2Key = `photos/${photoId}.${ext}`;
-    await env.MEDIA_BUCKET.put(r2Key, buf, { httpMetadata: { contentType: file.mimeType } });
+      const photoId = generateId("pho");
+      const r2Key = `photos/${photoId}.${detected.ext}`;
+      await env.MEDIA_BUCKET.put(r2Key, buf, { httpMetadata: { contentType: detected.mime } });
 
-    const caption = file.name.replace(/\.[^.]+$/, "").slice(0, 120);
-    await db.insert(photos).values({
-      id: photoId,
-      source: "gdrive",
-      externalId: file.id,
-      r2Key,
-      mimeType: file.mimeType,
-      caption,
-      uploadedBy: "Googleドライブ",
-      enabled: 1,
-      createdAt: file.createdTime || new Date().toISOString(),
-    });
-    synced++;
+      const caption = file.name.replace(/\.[^.]+$/, "").slice(0, 120);
+      await db.insert(photos).values({
+        id: photoId,
+        source: "gdrive",
+        externalId: file.id,
+        r2Key,
+        mimeType: detected.mime,
+        caption,
+        uploadedBy: "Googleドライブ",
+        enabled: 1,
+        createdAt: file.createdTime || new Date().toISOString(),
+      });
+      synced++;
+    } catch {
+      // skip oversized or invalid file
+    }
   }
 
   return { synced };

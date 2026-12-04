@@ -1,11 +1,12 @@
 import { Hono } from "hono";
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, isNull } from "drizzle-orm";
 import { CreateApiKeySchema, UpdateHouseholdSchema } from "@shared/schemas";
 import type { ApiKeySummary, UserSummary } from "@shared/types";
 import type { AppBindings } from "../env";
 import { apiKeys, getDb, householdSettings, invites, users } from "../db";
 import { generateId, generateToken, sha256Hex } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
+import { disconnectSockets } from "../lib/realtime";
 
 export const adminRoutes = new Hono<AppBindings>();
 
@@ -86,6 +87,11 @@ adminRoutes.patch("/users/:id", async (c) => {
     .where(eq(users.id, id))
     .run();
 
+  // H-7: 権限剥奪時は既存 WebSocket を切断して再接続させる
+  if (body.canCall === false || body.role === "family") {
+    c.executionCtx.waitUntil(disconnectSockets(c.env, { kind: "user", id }));
+  }
+
   return c.json({ ok: true });
 });
 
@@ -97,10 +103,29 @@ adminRoutes.delete("/users/:id", async (c) => {
   }
   const db = getDb(c.env.DB);
   await db.delete(users).where(eq(users.id, id)).run();
+  // H-7: 削除ユーザーの既存 WebSocket を即時切断
+  c.executionCtx.waitUntil(disconnectSockets(c.env, { kind: "user", id }));
   return c.json({ ok: true });
 });
 
-// 家族招待リンク発行
+// M-3: 招待一覧・発行（ハッシュ保存）・取消
+adminRoutes.get("/invites", async (c) => {
+  const db = getDb(c.env.DB);
+  const rows = await db
+    .select({
+      id: invites.id,
+      email: invites.email,
+      role: invites.role,
+      expiresAt: invites.expiresAt,
+      createdAt: invites.createdAt,
+    })
+    .from(invites)
+    .where(isNull(invites.usedAt))
+    .orderBy(desc(invites.createdAt))
+    .all();
+  return c.json({ invites: rows });
+});
+
 adminRoutes.post("/invites", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { email?: string; role?: "admin" | "family" };
   const principal = c.get("principal")!;
@@ -108,12 +133,14 @@ adminRoutes.post("/invites", async (c) => {
   const db = getDb(c.env.DB);
 
   const now = new Date();
-  const token = generateToken(18);
+  const rawToken = generateToken(24);
+  const tokenHash = await sha256Hex(rawToken);
   const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const id = generateId("inv");
 
   await db.insert(invites).values({
-    id: generateId("inv"),
-    token,
+    id,
+    token: tokenHash,
     email: body.email?.trim() ? body.email.trim().toLowerCase() : null,
     role: body.role === "admin" ? "admin" : "family",
     createdBy,
@@ -125,12 +152,19 @@ adminRoutes.post("/invites", async (c) => {
   return c.json(
     {
       ok: true,
-      token,
-      inviteUrl: `${origin}/login?invite=${token}`,
+      id,
+      inviteUrl: `${origin}/login?invite=${rawToken}`,
       expiresAt,
     },
     201
   );
+});
+
+adminRoutes.delete("/invites/:id", async (c) => {
+  const id = c.req.param("id");
+  const db = getDb(c.env.DB);
+  await db.delete(invites).where(eq(invites.id, id)).run();
+  return c.json({ ok: true });
 });
 
 // 外部アプリ・AIエージェント用 API キー管理

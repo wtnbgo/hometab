@@ -28,9 +28,14 @@ npx wrangler r2 bucket create hometab-media
 ### シークレット変数の登録
 
 ```bash
-# 必須：セッション・外部連携設定の暗号化シークレット（32文字以上のランダム文字列）
+# 必須：32文字以上のランダムな暗号化シークレット（openssl rand -hex 32 等で生成）
 npx wrangler secret put APP_SECRET
+
+# 推奨：公開直後の第三者による初期セットアップ乗っ取りを防止する一時トークン
+npx wrangler secret put SETUP_TOKEN
 ```
+
+> 初期セットアップ完了後、`/api/v1/setup` は自動的に閉じられます（`SETUP_TOKEN` は設定したままで問題ありません）。
 
 ### マイグレーション適用とデプロイ
 

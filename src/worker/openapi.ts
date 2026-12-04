@@ -195,17 +195,54 @@ export function buildOpenApiSpec(origin: string) {
   };
 }
 
-export function renderScalarHtml(specUrl: string): string {
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * M-9: 外部 CDN スクリプトを一切読み込まない安全な自前 API ドキュメント HTML
+ */
+export function renderApiDocsHtml(origin: string): string {
+  const spec = buildOpenApiSpec(origin);
+  const rows = Object.entries(spec.paths)
+    .flatMap(([path, methods]) =>
+      Object.entries(methods).map(([method, op]) => {
+        const summary = (op as { summary?: string }).summary ?? "";
+        return `<tr><td><code>${escapeHtml(method.toUpperCase())}</code></td><td><code>${escapeHtml(path)}</code></td><td>${escapeHtml(summary)}</td></tr>`;
+      })
+    )
+    .join("");
+
   return `<!doctype html>
 <html lang="ja">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>HomeTab API Reference</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #0f172a; line-height: 1.6; }
+      table { width: 100%; border-collapse: collapse; margin: 1.5rem 0; }
+      th, td { text-align: left; padding: 0.65rem 0.75rem; border-bottom: 1px solid #e2e8f0; }
+      th { background: #f8fafc; font-size: 0.85rem; }
+      code { background: #f1f5f9; padding: 0.15rem 0.4rem; border-radius: 0.25rem; font-size: 0.88em; }
+      pre { background: #0f172a; color: #e2e8f0; padding: 1rem; border-radius: 0.5rem; overflow-x: auto; font-size: 0.85rem; }
+      a { color: #0f766e; font-weight: 600; }
+    </style>
   </head>
   <body>
-    <script id="api-reference" data-url="${specUrl}"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <h1>HomeTab OpenAPI 3.1 Reference</h1>
+    <p>外部アプリ・AIエージェントから Bearer API キー（<code>Authorization: Bearer ht_live_...</code>）でアクセスできます。</p>
+    <p><a href="/api/openapi.json">OpenAPI 3.1 JSON をダウンロード (/api/openapi.json)</a></p>
+    <table>
+      <thead><tr><th>Method</th><th>Endpoint</th><th>概要</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <h2>OpenAPI JSON</h2>
+    <pre>${escapeHtml(JSON.stringify(spec, null, 2))}</pre>
   </body>
 </html>`;
 }

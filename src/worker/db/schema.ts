@@ -151,3 +151,18 @@ export const pushSubscriptions = sqliteTable("push_subscriptions", {
   auth: text("auth").notNull(),
   createdAt: text("created_at").notNull(),
 });
+
+export const oauthStates = sqliteTable("oauth_states", {
+  stateHash: text("state_hash").primaryKey(),
+  userId: text("user_id").notNull(),
+  provider: text("provider").notNull(),
+  expiresAt: text("expires_at").notNull(),
+  usedAt: text("used_at"),
+  createdAt: text("created_at").notNull(),
+});
+
+export const webhookEvents = sqliteTable("webhook_events", {
+  provider: text("provider").notNull(),
+  eventId: text("event_id").notNull(),
+  createdAt: text("created_at").notNull(),
+});

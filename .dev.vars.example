@@ -1,10 +1,16 @@
-# ローカル開発用の環境変数（.dev.vars にコピーして利用）
+# ローカル開発用の環境変数（.dev.vars にコピーして必ずランダム文字列へ書き換えて利用）
 # 本番は wrangler secret put で登録します
 
-# セッション署名・外部連携設定の暗号化用シークレット（32文字以上のランダム文字列推奨）
-APP_SECRET=dev-local-secret-please-change-in-production-32chars
+# 必須: 32文字以上のランダムな暗号化シークレット（例: openssl rand -hex 32）
+APP_SECRET=REPLACE_WITH_AT_LEAST_32_CHARS_RANDOM_HEX_SECRET
 
-# Phase 2: Cloudflare Realtime TURN（任意）
+# 推奨: 初回セットアップ保護用トークン（設定時は /setup で入力必須）
+SETUP_TOKEN=REPLACE_WITH_ONE_TIME_SETUP_TOKEN
+
+# 任意: 別オリジンからのフロント接続を許可する場合のみカンマ区切りで指定
+# ALLOWED_ORIGINS=https://family.example.com
+
+# Phase 2: Cloudflare Realtime TURN（任意・推奨）
 # TURN_KEY_ID=
 # TURN_API_TOKEN=
 

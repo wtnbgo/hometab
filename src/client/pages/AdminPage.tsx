@@ -449,6 +449,35 @@ export function AdminPage() {
                       />
                     </div>
                   </div>
+
+                  {/* M-11: ビデオ通話の自動応答プライバシー制御 */}
+                  <div className="space-y-3 rounded-xl bg-amber-50/70 p-4 md:col-span-2">
+                    <h4 className="font-bold text-slate-800">見守り自動応答のプライバシー制御</h4>
+                    <label className="flex items-center justify-between text-sm">
+                      <span>このタブレットで自動応答を許可する（既定OFF・実家タブレット側からも一時停止可能）</span>
+                      <input
+                        type="checkbox"
+                        checked={dev.settings.allowAutoAnswer}
+                        onChange={(e) =>
+                          void handleUpdateDeviceSettings(dev.id, { allowAutoAnswer: e.target.checked })
+                        }
+                        className="h-5 w-5"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between text-sm">
+                      <span>夜間おやすみ時間帯は自動応答を禁止する</span>
+                      <input
+                        type="checkbox"
+                        checked={dev.settings.autoAnswerQuietDuringNight}
+                        onChange={(e) =>
+                          void handleUpdateDeviceSettings(dev.id, {
+                            autoAnswerQuietDuringNight: e.target.checked,
+                          })
+                        }
+                        className="h-5 w-5"
+                      />
+                    </label>
+                  </div>
                 </div>
               </section>
             ))}

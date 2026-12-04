@@ -76,6 +76,8 @@ export function VideoCallModal({
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  // C-1: 明示的承認フラグ（着信側は応答操作または正当な自動応答成立まで false を維持）
+  const approvedRef = useRef<boolean>(false);
 
   const peerTarget = activeCall
     ? activeCall.direction === "outgoing"
@@ -169,6 +171,7 @@ export function VideoCallModal({
 
   const handleAccept = useCallback(async () => {
     if (!activeCall) return;
+    approvedRef.current = true;
     setAutoCountdown(null);
     setPhase("connecting");
     try {
@@ -178,6 +181,7 @@ export function VideoCallModal({
         callId: activeCall.session.callId,
       });
     } catch {
+      approvedRef.current = false;
       setError("カメラ・マイクの起動に失敗しました。権限を確認してください。");
     }
   }, [activeCall, ensurePeerConnection, sendRealtime]);
@@ -204,6 +208,7 @@ export function VideoCallModal({
   // 初期化 & 着信音制御
   useEffect(() => {
     if (!activeCall) {
+      approvedRef.current = false;
       cleanupMedia();
       setPhase("ringing");
       setError(null);
@@ -211,6 +216,8 @@ export function VideoCallModal({
       return;
     }
 
+    // C-1: 発信側のみ即時承認、着信側は明示応答または正当な自動応答まで未承認
+    approvedRef.current = activeCall.direction === "outgoing";
     setPhase("ringing");
     setError(null);
 
@@ -266,6 +273,10 @@ export function VideoCallModal({
     }
 
     if (incomingSignal.type === "call:signal" && incomingSignal.callId === activeCall.session.callId) {
+      // C-1: 着信者が明示承認する前の offer / ICE は完全に無視し、絶対に getUserMedia() を呼ばない
+      if (!approvedRef.current) {
+        return;
+      }
       void (async () => {
         try {
           const pc = await ensurePeerConnection();

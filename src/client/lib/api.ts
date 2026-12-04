@@ -20,12 +20,12 @@ export function setStoredDeviceToken(token: string | null) {
   }
 }
 
+/**
+ * M-2: サーバ側が短命署名付き URL (?exp=...&sig=...) を発行するため、
+ * クライアント側で長期 device_token を URL クエリへ付与しない。
+ */
 export function withDeviceMediaUrl(url: string | null): string | null {
-  if (!url) return null;
-  const token = getStoredDeviceToken();
-  if (!token) return url;
-  const sep = url.includes("?") ? "&" : "?";
-  return `${url}${sep}device_token=${encodeURIComponent(token)}`;
+  return url;
 }
 
 export class ApiError extends Error {

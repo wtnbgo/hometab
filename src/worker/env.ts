@@ -8,6 +8,8 @@ export interface Env {
   APP_NAME?: string;
   TIMEZONE?: string;
   APP_SECRET?: string;
+  SETUP_TOKEN?: string;
+  ALLOWED_ORIGINS?: string;
   TURN_KEY_ID?: string;
   TURN_API_TOKEN?: string;
   VAPID_PUBLIC_KEY?: string;
@@ -17,6 +19,7 @@ export interface Env {
 
 export interface AuthUser {
   id: string;
+  sessionId: string;
   email: string;
   name: string;
   role: "admin" | "family";

@@ -6,14 +6,20 @@ import { getDb, photos } from "../db";
 import { generateId } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
 import { broadcastEvent } from "../lib/realtime";
+import { buildSignedMediaUrl, detectSafeImageFormat } from "../lib/security";
 
 export const photoRoutes = new Hono<AppBindings>();
 
-function toPhotoItem(p: typeof photos.$inferSelect): PhotoItem {
+const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+
+async function toPhotoItem(
+  p: typeof photos.$inferSelect,
+  appSecret?: string
+): Promise<PhotoItem> {
   return {
     id: p.id,
     source: p.source as PhotoItem["source"],
-    url: `/api/v1/media/${p.r2Key}`,
+    url: await buildSignedMediaUrl(p.r2Key, appSecret),
     caption: p.caption,
     uploadedBy: p.uploadedBy,
     enabled: Boolean(p.enabled),
@@ -23,16 +29,25 @@ function toPhotoItem(p: typeof photos.$inferSelect): PhotoItem {
 
 photoRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiScope: "photos:read" }), async (c) => {
   const db = getDb(c.env.DB);
-  const includeDisabled = c.req.query("all") === "1";
+  const principal = c.get("principal");
+  const isAdmin = principal?.kind === "user" && principal.user.role === "admin";
+  const includeDisabled = isAdmin && c.req.query("all") === "1";
 
   const rows = includeDisabled
     ? await db.select().from(photos).orderBy(desc(photos.createdAt)).limit(100).all()
     : await db.select().from(photos).where(eq(photos.enabled, 1)).orderBy(desc(photos.createdAt)).limit(100).all();
 
-  return c.json({ photos: rows.map(toPhotoItem) });
+  const items = await Promise.all(rows.map((r) => toPhotoItem(r, c.env.APP_SECRET)));
+  return c.json({ photos: items });
 });
 
 photoRoutes.post("/", requireAuth({ allowUser: true, apiScope: "photos:write" }), async (c) => {
+  // M-6: パース前に Content-Length をチェック
+  const cl = Number(c.req.header("Content-Length") ?? "0");
+  if (Number.isFinite(cl) && cl > MAX_PHOTO_BYTES + 256 * 1024) {
+    return c.json({ error: "PayloadTooLarge", message: "画像は10MB以下にしてください" }, 413);
+  }
+
   const form = await c.req.formData().catch(() => null);
   if (!form) {
     return c.json({ error: "ValidationError", message: "multipart/form-data で送信してください" }, 400);
@@ -44,11 +59,21 @@ photoRoutes.post("/", requireAuth({ allowUser: true, apiScope: "photos:write" })
   if (!(file instanceof File)) {
     return c.json({ error: "ValidationError", message: "画像ファイル (photo) が必要です" }, 400);
   }
-  if (!file.type.startsWith("image/")) {
-    return c.json({ error: "ValidationError", message: "画像ファイルのみアップロード可能です" }, 400);
-  }
-  if (file.size > 10 * 1024 * 1024) {
+  if (file.size > MAX_PHOTO_BYTES) {
     return c.json({ error: "PayloadTooLarge", message: "画像は10MB以下にしてください" }, 413);
+  }
+
+  const buffer = await file.arrayBuffer();
+  // H-2: マジックバイト検証（JPEG/PNG/WEBP/GIF のみ許可、SVG・HTML を完全拒否）
+  const detected = detectSafeImageFormat(buffer);
+  if (!detected) {
+    return c.json(
+      {
+        error: "UnsupportedMediaType",
+        message: "対応していない画像形式です（JPEG / PNG / WebP / GIF のみ対応、SVG は不可）",
+      },
+      415
+    );
   }
 
   const principal = c.get("principal")!;
@@ -60,12 +85,10 @@ photoRoutes.post("/", requireAuth({ allowUser: true, apiScope: "photos:write" })
         : "家族";
 
   const photoId = generateId("pho");
-  const ext = file.type.includes("png") ? "png" : file.type.includes("webp") ? "webp" : "jpg";
-  const r2Key = `photos/${photoId}.${ext}`;
-  const buffer = await file.arrayBuffer();
+  const r2Key = `photos/${photoId}.${detected.ext}`;
 
   await c.env.MEDIA_BUCKET.put(r2Key, buffer, {
-    httpMetadata: { contentType: file.type },
+    httpMetadata: { contentType: detected.mime },
   });
 
   const nowIso = new Date().toISOString();
@@ -74,7 +97,7 @@ photoRoutes.post("/", requireAuth({ allowUser: true, apiScope: "photos:write" })
     source: "upload",
     externalId: null,
     r2Key,
-    mimeType: file.type,
+    mimeType: detected.mime,
     caption: typeof captionField === "string" && captionField.trim() ? captionField.trim().slice(0, 120) : null,
     uploadedBy,
     enabled: 1,
@@ -85,7 +108,7 @@ photoRoutes.post("/", requireAuth({ allowUser: true, apiScope: "photos:write" })
   await db.insert(photos).values(record);
   c.executionCtx.waitUntil(broadcastEvent(c.env, { type: "photos:changed" }));
 
-  return c.json({ ok: true, photo: toPhotoItem(record) }, 201);
+  return c.json({ ok: true, photo: await toPhotoItem(record, c.env.APP_SECRET) }, 201);
 });
 
 photoRoutes.patch("/:id", requireAuth({ allowUser: true }), async (c) => {

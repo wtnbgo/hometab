@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeEvent } from "@shared/types";
-import { getStoredDeviceToken } from "./api";
+import { apiFetch, getStoredDeviceToken } from "./api";
 
 export function useRealtime(
   enabled: boolean,
@@ -28,15 +28,27 @@ export function useRealtime(
     let pingTimer: number | null = null;
     let disposed = false;
 
-    const connect = () => {
+    const connect = async () => {
       if (disposed) return;
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      let wsUrl = `${protocol}//${window.location.host}/ws`;
-      if (mode === "device") {
-        const token = getStoredDeviceToken();
-        if (!token) return;
-        wsUrl += `?device_token=${encodeURIComponent(token)}`;
+      if (mode === "device" && !getStoredDeviceToken()) return;
+
+      // M-2: 短命ワンタイムチケットを取得してから WebSocket 接続（長期トークンを URL に出さない）
+      let ticket: string;
+      try {
+        const res = await apiFetch<{ ticket: string }>("/api/v1/auth/ws-ticket", {
+          method: "POST",
+          useDeviceToken: mode === "device",
+        });
+        ticket = res.ticket;
+      } catch {
+        scheduleReconnect();
+        return;
       }
+
+      if (disposed) return;
+
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const wsUrl = `${protocol}//${window.location.host}/ws?ticket=${encodeURIComponent(ticket)}`;
 
       let ws: WebSocket;
       try {
@@ -66,10 +78,12 @@ export function useRealtime(
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setConnected(false);
         if (wsRef.current === ws) wsRef.current = null;
         if (pingTimer) window.clearInterval(pingTimer);
+        // H-7: 4001 (Session revoked) の場合は再接続しない
+        if (ev.code === 4001) return;
         scheduleReconnect();
       };
 
@@ -80,10 +94,10 @@ export function useRealtime(
 
     const scheduleReconnect = () => {
       if (disposed) return;
-      reconnectTimer = window.setTimeout(connect, 4000);
+      reconnectTimer = window.setTimeout(() => void connect(), 4000);
     };
 
-    connect();
+    void connect();
 
     return () => {
       disposed = true;

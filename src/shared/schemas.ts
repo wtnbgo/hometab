@@ -27,6 +27,8 @@ export const KioskSettingsSchema = z.object({
   autoPlayVoiceMessages: z.boolean().default(true),
   autoReadTextMessages: z.boolean().default(true),
   quietDuringNight: z.boolean().default(true),
+  allowAutoAnswer: z.boolean().default(false),
+  autoAnswerQuietDuringNight: z.boolean().default(true),
 });
 
 export type KioskSettings = z.infer<typeof KioskSettingsSchema>;
@@ -41,11 +43,12 @@ export const SetupSchema = z.object({
   adminName: z.string().min(1).max(60),
   adminEmail: z.string().email(),
   adminPassword: z.string().min(8).max(128),
+  setupToken: z.string().max(256).optional(),
 });
 
 export const LoginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
+  email: z.string().email().max(254),
+  password: z.string().min(1).max(128),
 });
 
 export const RegisterInviteSchema = z.object({

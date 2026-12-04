@@ -15,7 +15,7 @@ export interface GoogleCalendarConfig {
   clientId?: string;
   clientSecret?: string;
   refreshToken?: string;
-  calendarId?: string; // default "primary"
+  calendarId?: string;
 }
 
 export interface GoogleDriveConfig {
@@ -31,23 +31,28 @@ export interface DiscordConfig {
   notifyOnCheckin?: boolean;
   notifyOnCall?: boolean;
   notifyOnMessage?: boolean;
+  includeMessageBody?: boolean;
 }
 
 export interface LineConfig {
   channelAccessToken?: string;
   channelSecret?: string;
-  targetId?: string; // 送信先のユーザーIDまたはグループID
+  targetId?: string;
+  allowedSourceIds?: string;
   notifyOnCheckin?: boolean;
   notifyOnCall?: boolean;
   notifyOnMessage?: boolean;
+  includeMessageBody?: boolean;
 }
 
 export interface SlackConfig {
   webhookUrl?: string;
   signingSecret?: string;
+  allowedChannelIds?: string;
   notifyOnCheckin?: boolean;
   notifyOnCall?: boolean;
   notifyOnMessage?: boolean;
+  includeMessageBody?: boolean;
 }
 
 export type IntegrationConfigMap = {
@@ -87,7 +92,6 @@ export async function saveIntegration<P extends IntegrationProviderId>(
   const merged = { ...current.config } as Record<string, unknown>;
 
   for (const [k, v] of Object.entries(configPatch)) {
-    // マスク文字列 "••••••••" がそのまま返ってきた場合は既存値を維持
     if (typeof v === "string" && v.startsWith("••••")) continue;
     if (v !== undefined) {
       merged[k] = v;

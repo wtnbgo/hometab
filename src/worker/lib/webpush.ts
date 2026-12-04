@@ -1,6 +1,15 @@
 import { eq } from "drizzle-orm";
 import type { Env } from "../env";
 import { getDb, pushSubscriptions } from "../db";
+import { fetchSafeExternal } from "./security";
+
+const PUSH_ALLOWED_SUFFIXES = [
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "push.services.mozilla.com",
+  "notify.windows.com",
+  "push.apple.com",
+];
 
 function base64UrlEncode(input: Uint8Array): string {
   let binary = "";
@@ -97,15 +106,20 @@ export async function sendWebPushToUser(
         env.VAPID_PRIVATE_KEY
       );
 
-      // RFC 8292 VAPID 認証付きウェイクアッププッシュ（ペイロード暗号化不要の互換モード）
-      const res = await fetch(sub.endpoint, {
-        method: "POST",
-        headers: {
-          TTL: "60",
-          Urgency: "high",
-          Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC_KEY}`,
+      // RFC 8292 VAPID 認証付きウェイクアッププッシュ（sw.js 側で空データ時にも通知表示）
+      const res = await fetchSafeExternal(
+        sub.endpoint,
+        {
+          method: "POST",
+          headers: {
+            TTL: "60",
+            Urgency: "high",
+            Authorization: `vapid t=${jwt}, k=${env.VAPID_PUBLIC_KEY}`,
+          },
         },
-      });
+        { allowedHostSuffixes: PUSH_ALLOWED_SUFFIXES },
+        8000
+      );
 
       if (res.status === 404 || res.status === 410) {
         // 失効した購読を自動削除

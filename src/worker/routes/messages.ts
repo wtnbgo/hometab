@@ -9,17 +9,23 @@ import { requireAuth } from "../lib/auth";
 import { transcribeAudio } from "../lib/transcribe";
 import { broadcastEvent } from "../lib/realtime";
 import { dispatchChatNotifications } from "../lib/integrations/chat";
+import { buildSignedMediaUrl, detectSafeAudioFormat } from "../lib/security";
 
 export const messageRoutes = new Hono<AppBindings>();
 
-function toMessageItem(m: typeof messages.$inferSelect): MessageItem {
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
+
+async function toMessageItem(
+  m: typeof messages.$inferSelect,
+  appSecret?: string
+): Promise<MessageItem> {
   return {
     id: m.id,
     senderUserId: m.senderUserId,
     senderName: m.senderName,
     source: m.source as MessageItem["source"],
     type: m.type === "audio" ? "audio" : "text",
-    audioUrl: m.audioR2Key ? `/api/v1/media/${m.audioR2Key}` : null,
+    audioUrl: m.audioR2Key ? await buildSignedMediaUrl(m.audioR2Key, appSecret) : null,
     audioMime: m.audioMime,
     audioDurationSec: m.audioDurationSec,
     transcriptText: m.transcriptText,
@@ -46,7 +52,8 @@ messageRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiScop
         .all()
     : await db.select().from(messages).orderBy(desc(messages.createdAt)).limit(limit).all();
 
-  return c.json({ messages: rows.map(toMessageItem) });
+  const items = await Promise.all(rows.map((r) => toMessageItem(r, c.env.APP_SECRET)));
+  return c.json({ messages: items });
 });
 
 // テキスト伝言（JSON）または音声伝言（multipart/form-data）の登録
@@ -55,6 +62,12 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
   const db = getDb(c.env.DB);
   const nowIso = new Date().toISOString();
   const contentType = c.req.header("Content-Type") ?? "";
+
+  // M-6: パース前に Content-Length を事前チェック
+  const cl = Number(c.req.header("Content-Length") ?? "0");
+  if (Number.isFinite(cl) && cl > MAX_AUDIO_BYTES + 256 * 1024) {
+    return c.json({ error: "PayloadTooLarge", message: "送信データサイズが上限を超えています" }, 413);
+  }
 
   const defaultSenderName =
     principal.kind === "user"
@@ -65,9 +78,11 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
   const senderUserId = principal.kind === "user" ? principal.user.id : null;
   const defaultSource = principal.kind === "apikey" ? "api" : "app";
 
-  // 音声伝言 (multipart/form-data)
   if (contentType.includes("multipart/form-data")) {
-    const form = await c.req.formData();
+    const form = await c.req.formData().catch(() => null);
+    if (!form) {
+      return c.json({ error: "ValidationError", message: "フォームデータの解析に失敗しました" }, 400);
+    }
     const audioField = form.get("audio");
     const senderNameField = form.get("senderName");
     const durationField = form.get("durationSec");
@@ -77,18 +92,28 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
     if (!(audioField instanceof File)) {
       return c.json({ error: "ValidationError", message: "音声ファイル (audio) が必要です" }, 400);
     }
-    if (audioField.size > 15 * 1024 * 1024) {
+    if (audioField.size > MAX_AUDIO_BYTES) {
       return c.json({ error: "PayloadTooLarge", message: "音声ファイルは15MB以下にしてください" }, 413);
     }
 
-    const msgId = generateId("msg");
-    const mime = audioField.type || "audio/webm";
-    const ext = mime.includes("mp4") || mime.includes("m4a") ? "m4a" : mime.includes("ogg") ? "ogg" : mime.includes("wav") ? "wav" : "webm";
-    const r2Key = `audio/${msgId}.${ext}`;
     const audioBuffer = await audioField.arrayBuffer();
+    // H-2: マジックバイトで許可された音声形式のみ受理（HTML / スクリプト等を完全拒否）
+    const detected = detectSafeAudioFormat(audioBuffer);
+    if (!detected) {
+      return c.json(
+        {
+          error: "UnsupportedMediaType",
+          message: "対応していない音声形式です（WebM / Ogg / M4A / WAV / MP3 のみ対応）",
+        },
+        415
+      );
+    }
+
+    const msgId = generateId("msg");
+    const r2Key = `audio/${msgId}.${detected.ext}`;
 
     await c.env.MEDIA_BUCKET.put(r2Key, audioBuffer, {
-      httpMetadata: { contentType: mime },
+      httpMetadata: { contentType: detected.mime },
     });
 
     const fallbackText = typeof fallbackTranscriptField === "string" ? fallbackTranscriptField : null;
@@ -111,7 +136,7 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
       source,
       type: "audio",
       audioR2Key: r2Key,
-      audioMime: mime,
+      audioMime: detected.mime,
       audioDurationSec: durationNum && Number.isFinite(durationNum) ? durationNum : null,
       transcriptText: transcription.text,
       transcriptStatus: transcription.status,
@@ -121,15 +146,15 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
     };
 
     await db.insert(messages).values(record);
-    const item = toMessageItem(record);
+    const item = await toMessageItem(record, c.env.APP_SECRET);
     c.executionCtx.waitUntil(
       Promise.all([
         broadcastEvent(c.env, { type: "message:new", message: item }),
         dispatchChatNotifications(
           c.env,
           "message",
-          `🎙️ ${item.senderName}さんから音声伝言`,
-          item.transcriptText || "（音声メッセージが登録されました）"
+          `🎙️ ${item.senderName}さんから音声伝言が届きました`,
+          item.transcriptText || "HomeTab で確認してください"
         ),
       ])
     );
@@ -137,7 +162,6 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
     return c.json({ ok: true, message: item }, 201);
   }
 
-  // テキスト伝言 (application/json)
   const body = await c.req.json().catch(() => null);
   const parsed = CreateTextMessageSchema.safeParse(body);
   if (!parsed.success) {
@@ -162,14 +186,14 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
   };
 
   await db.insert(messages).values(record);
-  const item = toMessageItem(record);
+  const item = await toMessageItem(record, c.env.APP_SECRET);
   c.executionCtx.waitUntil(
     Promise.all([
       broadcastEvent(c.env, { type: "message:new", message: item }),
       dispatchChatNotifications(
         c.env,
         "message",
-        `💬 ${item.senderName}さんから伝言`,
+        `💬 ${item.senderName}さんから新しい伝言が届きました`,
         item.transcriptText || ""
       ),
     ])
@@ -178,7 +202,6 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
   return c.json({ ok: true, message: item }, 201);
 });
 
-// 既読・再生済みマーク
 messageRoutes.post("/:id/read", requireAuth({ allowDevice: true, allowUser: true }), async (c) => {
   const id = c.req.param("id");
   const principal = c.get("principal")!;
@@ -214,7 +237,6 @@ messageRoutes.post("/:id/read", requireAuth({ allowDevice: true, allowUser: true
   return c.json({ ok: true, id, readAt });
 });
 
-// 伝言削除
 messageRoutes.delete("/:id", requireAuth({ allowUser: true, apiScope: "messages:write" }), async (c) => {
   const id = c.req.param("id");
   const db = getDb(c.env.DB);

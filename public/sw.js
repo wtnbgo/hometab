@@ -1,4 +1,4 @@
-const CACHE_NAME = "hometab-shell-v1";
+const CACHE_NAME = "hometab-shell-v2";
 const SHELL_URLS = ["/", "/manifest.webmanifest", "/icons/icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -27,14 +27,23 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
-// Phase 2 Web Push 受信ハンドラ（先行整備）
+// M-10: 空ペイロードの VAPID ウェイクアップ Push でも確実に着信通知を表示する
 self.addEventListener("push", (event) => {
-  if (!event.data) return;
-  let data = { title: "HomeTab", body: "新しいお知らせがあります", url: "/family" };
-  try {
-    data = { ...data, ...event.data.json() };
-  } catch {
-    data.body = event.data.text();
+  let data = {
+    title: "HomeTab 実家からの着信・お知らせ",
+    body: "タップしてアプリを開いて確認してください",
+    url: "/family",
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        data = { ...data, ...parsed };
+      }
+    } catch {
+      const txt = event.data.text();
+      if (txt) data.body = txt;
+    }
   }
   event.waitUntil(
     self.registration.showNotification(data.title, {

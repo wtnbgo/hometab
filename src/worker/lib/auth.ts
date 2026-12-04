@@ -5,16 +5,18 @@ import type { ApiScope } from "@shared/schemas";
 import type { AppBindings, Principal } from "../env";
 import { apiKeys, devices, getDb, sessions, users } from "../db";
 import { sha256Hex } from "./crypto";
+import { isTrustedOrigin } from "./security";
 
 export const SESSION_COOKIE_NAME = "hometab_session";
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 
 export function setSessionCookie(c: Context<AppBindings>, rawToken: string) {
-  const isHttps = new URL(c.req.url).protocol === "https:";
+  const url = new URL(c.req.url);
+  const isLocal = url.hostname === "localhost" || url.hostname === "127.0.0.1";
   setCookie(c, SESSION_COOKIE_NAME, rawToken, {
     httpOnly: true,
     sameSite: "Lax",
-    secure: isHttps,
+    secure: !isLocal || url.protocol === "https:",
     path: "/",
     maxAge: SESSION_MAX_AGE_SEC,
   });
@@ -24,7 +26,7 @@ export function clearSessionCookie(c: Context<AppBindings>) {
   deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
 }
 
-export async function resolvePrincipal(c: Context<AppBindings>, allowQueryDeviceToken = false): Promise<Principal | null> {
+export async function resolvePrincipal(c: Context<AppBindings>): Promise<Principal | null> {
   const db = getDb(c.env.DB);
   const nowIso = new Date().toISOString();
 
@@ -58,14 +60,12 @@ export async function resolvePrincipal(c: Context<AppBindings>, allowQueryDevice
     }
   }
 
-  // 2. Device Token (Authorization: Device ..., X-Device-Token, or query for media tags)
+  // 2. Device Token (Header only — URL クエリ受付は M-2 対策で廃止)
   let rawDeviceToken: string | null = null;
   if (authHeader.startsWith("Device ")) {
     rawDeviceToken = authHeader.slice(7).trim();
   } else if (c.req.header("X-Device-Token")) {
     rawDeviceToken = c.req.header("X-Device-Token")!.trim();
-  } else if (allowQueryDeviceToken) {
-    rawDeviceToken = c.req.query("device_token") ?? null;
   }
 
   if (rawDeviceToken) {
@@ -104,6 +104,7 @@ export async function resolvePrincipal(c: Context<AppBindings>, allowQueryDevice
         kind: "user",
         user: {
           id: row.userId,
+          sessionId: row.sessionId,
           email: row.email,
           name: row.name,
           role: row.role === "admin" ? "admin" : "family",
@@ -118,9 +119,46 @@ export async function resolvePrincipal(c: Context<AppBindings>, allowQueryDevice
 }
 
 export const attachPrincipal: MiddlewareHandler<AppBindings> = async (c, next) => {
-  const principal = await resolvePrincipal(c, false);
+  const principal = await resolvePrincipal(c);
   c.set("principal", principal);
   await next();
+};
+
+/**
+ * Cookie 認証による変更系リクエスト（POST/PUT/PATCH/DELETE）に対し、
+ * Origin / Referer が同一オリジンまたは明示許可オリジンであることを検証する（H-5 CSRF 対策）。
+ */
+export const enforceCsrfOrigin: MiddlewareHandler<AppBindings> = async (c, next) => {
+  const method = c.req.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+    return next();
+  }
+  // Webhook は外部サービスからの POST であり Cookie 認証を使わないため対象外
+  if (c.req.path.startsWith("/api/v1/webhooks/")) {
+    return next();
+  }
+  const hasCookie = Boolean(getCookie(c, SESSION_COOKIE_NAME));
+  const hasExplicitHeaderAuth =
+    Boolean(c.req.header("Authorization")) || Boolean(c.req.header("X-Device-Token"));
+
+  if (hasCookie && !hasExplicitHeaderAuth) {
+    const originHeader = c.req.header("Origin");
+    const refererHeader = c.req.header("Referer");
+    let candidateOrigin = originHeader;
+    if (!candidateOrigin && refererHeader) {
+      try {
+        candidateOrigin = new URL(refererHeader).origin;
+      } catch {
+        candidateOrigin = undefined;
+      }
+    }
+
+    if (!isTrustedOrigin(candidateOrigin, c.req.url, c.env.ALLOWED_ORIGINS)) {
+      return c.json({ error: "CsrfForbidden", message: "不正な送信元オリジンです" }, 403);
+    }
+  }
+
+  return next();
 };
 
 export interface AuthRequirement {
