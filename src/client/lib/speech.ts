@@ -1,7 +1,9 @@
+import type { AppLanguage } from "@shared/schemas";
+
 /**
- * テキスト伝言を日本語音声合成でゆっくり・はっきり読み上げる。
+ * テキスト伝言を音声合成（日本語または英語）でゆっくり・はっきり読み上げる。
  */
-export function speakJapaneseText(text: string, onEnd?: () => void): boolean {
+export function speakText(text: string, lang: AppLanguage = "ja", onEnd?: () => void): boolean {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     onEnd?.();
     return false;
@@ -9,15 +11,17 @@ export function speakJapaneseText(text: string, onEnd?: () => void): boolean {
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "ja-JP";
+    const bcp47 = lang === "en" ? "en-US" : "ja-JP";
+    const prefix = lang === "en" ? "en" : "ja";
+    utterance.lang = bcp47;
     utterance.rate = 0.92;
     utterance.pitch = 1.0;
     utterance.volume = 1.0;
 
     const voices = window.speechSynthesis.getVoices();
-    const jaVoice = voices.find((v) => v.lang.toLowerCase().startsWith("ja"));
-    if (jaVoice) {
-      utterance.voice = jaVoice;
+    const matchedVoice = voices.find((v) => v.lang.toLowerCase().startsWith(prefix));
+    if (matchedVoice) {
+      utterance.voice = matchedVoice;
     }
 
     utterance.onend = () => onEnd?.();
@@ -28,6 +32,10 @@ export function speakJapaneseText(text: string, onEnd?: () => void): boolean {
     onEnd?.();
     return false;
   }
+}
+
+export function speakJapaneseText(text: string, onEnd?: () => void): boolean {
+  return speakText(text, "ja", onEnd);
 }
 
 export function stopSpeaking() {

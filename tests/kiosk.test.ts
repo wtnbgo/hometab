@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_KIOSK_SETTINGS } from "@shared/schemas";
+import { DEFAULT_KIOSK_SETTINGS, SetupSchema, UpdateHouseholdSchema } from "@shared/schemas";
 import { isMorningCheckinWindow, isNightTime, shouldAutoAnnounce } from "@shared/kiosk";
 import { buildWeatherAdvice, describeWeatherCode } from "@shared/weather";
 
@@ -48,5 +48,47 @@ describe("weather helpers", () => {
   it("雨の日に傘アドバイスを生成する", () => {
     const advice = buildWeatherAdvice(20, 14, 70, 61);
     expect(advice).toContain("傘");
+  });
+
+  it("英語モードの天気ラベルとアドバイスを生成する", () => {
+    expect(describeWeatherCode(0, "en").label).toBe("Clear sky");
+    expect(describeWeatherCode(61, "en").label).toBe("Rain");
+    const enRain = buildWeatherAdvice(20, 14, 70, 61, "en");
+    expect(enRain.toLowerCase()).toContain("umbrella");
+    const enHot = buildWeatherAdvice(33, 25, 10, 0, "en");
+    expect(enHot.toLowerCase()).toContain("hydrated");
+  });
+});
+
+describe("i18n language schemas", () => {
+  it("初期セットアップは未指定時に日本語 (ja) をデフォルトにする", () => {
+    const parsed = SetupSchema.parse({
+      householdName: "実家のHomeTab",
+      locationName: "東京都",
+      lat: 35.6895,
+      lon: 139.6917,
+      adminName: "太郎",
+      adminEmail: "taro@example.com",
+      adminPassword: "password123",
+    });
+    expect(parsed.language).toBe("ja");
+  });
+
+  it("初期セットアップおよび設定更新で英語 (en) を指定でき、不正値は拒否する", () => {
+    const enSetup = SetupSchema.parse({
+      householdName: "Family HomeTab",
+      language: "en",
+      locationName: "Tokyo",
+      lat: 35.6895,
+      lon: 139.6917,
+      adminName: "Alex",
+      adminEmail: "alex@example.com",
+      adminPassword: "password123",
+    });
+    expect(enSetup.language).toBe("en");
+
+    expect(UpdateHouseholdSchema.safeParse({ language: "en" }).success).toBe(true);
+    expect(UpdateHouseholdSchema.safeParse({ language: "ja" }).success).toBe(true);
+    expect(UpdateHouseholdSchema.safeParse({ language: "fr" }).success).toBe(false);
   });
 });

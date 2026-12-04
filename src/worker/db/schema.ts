@@ -7,6 +7,7 @@ export const householdSettings = sqliteTable("household_settings", {
   lat: real("lat").notNull().default(35.6895),
   lon: real("lon").notNull().default(139.6917),
   timezone: text("timezone").notNull().default("Asia/Tokyo"),
+  language: text("language").notNull().default("ja"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });

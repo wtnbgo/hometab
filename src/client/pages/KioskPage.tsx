@@ -15,8 +15,9 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { DEFAULT_KIOSK_SETTINGS, type KioskSettings } from "@shared/schemas";
+import { DEFAULT_KIOSK_SETTINGS, type AppLanguage, type KioskSettings } from "@shared/schemas";
 import { getLocalHourInZone, isMorningCheckinWindow, isNightTime, shouldAutoAnnounce } from "@shared/kiosk";
+import { buildWeatherAdvice, describeWeatherCode } from "@shared/weather";
 import type { CallSessionInfo, DashboardPayload, MessageItem, RealtimeEvent } from "@shared/types";
 import {
   ApiError,
@@ -25,34 +26,36 @@ import {
   setStoredDeviceToken,
   withDeviceMediaUrl,
 } from "../lib/api";
-import { playAudioUrl, speakJapaneseText, stopAudio, stopSpeaking } from "../lib/speech";
+import { playAudioUrl, speakText, stopAudio, stopSpeaking } from "../lib/speech";
 import { useWakeLock } from "../lib/wake-lock";
 import { useRealtime } from "../lib/realtime";
+import { LanguageSwitcher, useI18n } from "../lib/i18n";
 import { PhotoSlideshow } from "../components/PhotoSlideshow";
 import { NightOverlay } from "../components/NightOverlay";
 import { VideoCallModal, type ActiveCallState } from "../components/VideoCallModal";
 
-function formatJaClock(d: Date) {
-  return d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
+function formatClock(d: Date, locale: "ja-JP" | "en-US") {
+  return d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-function formatJaDate(d: Date) {
-  return d.toLocaleDateString("ja-JP", {
+function formatDate(d: Date, locale: "ja-JP" | "en-US") {
+  return d.toLocaleDateString(locale, {
     month: "long",
     day: "numeric",
     weekday: "short",
   });
 }
 
-function formatEventTime(iso: string, allDay: boolean) {
+function formatEventTime(iso: string, allDay: boolean, locale: "ja-JP" | "en-US", lang: AppLanguage) {
   const d = new Date(iso);
-  const datePart = d.toLocaleDateString("ja-JP", { month: "numeric", day: "numeric", weekday: "short" });
-  if (allDay) return `${datePart} 終日`;
-  const timePart = d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const datePart = d.toLocaleDateString(locale, { month: "numeric", day: "numeric", weekday: "short" });
+  if (allDay) return `${datePart} ${lang === "en" ? "All day" : "終日"}`;
+  const timePart = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false });
   return `${datePart} ${timePart}`;
 }
 
 export function KioskPage() {
+  const { lang, locale, syncHouseholdLang, tx } = useI18n();
   const [paired, setPaired] = useState<boolean>(() => Boolean(getStoredDeviceToken()));
   const [pairingCode, setPairingCode] = useState("");
   const [pairingError, setPairingError] = useState<string | null>(null);
@@ -89,6 +92,7 @@ export function KioskPage() {
     try {
       const data = await apiFetch<DashboardPayload>("/api/v1/dashboard", { useDeviceToken: true });
       setDashboard(data);
+      syncHouseholdLang(data.household.language);
       // 既存メッセージは自動再生対象から除外（新規到着のみ自動再生）
       if (announcedIdsRef.current.size === 0) {
         for (const m of data.messages) {
@@ -102,7 +106,7 @@ export function KioskPage() {
         setPaired(false);
       }
     }
-  }, []);
+  }, [syncHouseholdLang]);
 
   const markMessageRead = useCallback(async (messageId: string) => {
     try {
@@ -152,10 +156,13 @@ export function KioskPage() {
         }
       }
 
-      const speechBody = `${msg.senderName}さんからの伝言です。${msg.transcriptText || "音声メッセージが届いています"}`;
-      speakJapaneseText(speechBody, finish);
+      const speechBody =
+        lang === "en"
+          ? `Message from ${msg.senderName}. ${msg.transcriptText || "You have a voice message."}`
+          : `${msg.senderName}さんからの伝言です。${msg.transcriptText || "音声メッセージが届いています"}`;
+      speakText(speechBody, lang, finish);
     },
-    [markMessageRead, playingMessageId]
+    [lang, markMessageRead, playingMessageId]
   );
 
   const handleRealtimeEvent = useCallback(
@@ -175,12 +182,22 @@ export function KioskPage() {
           announcedIdsRef.current.add(msg.id);
           const hour = getLocalHourInZone(new Date(), dashboard?.household.timezone);
           if (shouldAutoAnnounce(hour, msg.type, settings)) {
-            showToast(`${msg.senderName}さんから新しい伝言が届きました`);
+            showToast(
+              tx(
+                `${msg.senderName}さんから新しい伝言が届きました`,
+                `New message from ${msg.senderName}`
+              )
+            );
             if (audioUnlocked) {
               void playMessage(msg);
             }
           } else {
-            showToast(`${msg.senderName}さんから伝言が届きました（おやすみ時間のため静音）`);
+            showToast(
+              tx(
+                `${msg.senderName}さんから伝言が届きました（おやすみ時間のため静音）`,
+                `New message from ${msg.senderName} (muted during night hours)`
+              )
+            );
           }
         }
       } else if (event.type === "message:read") {
@@ -224,7 +241,7 @@ export function KioskPage() {
         callSignalHandlerRef.current?.(event);
       }
     },
-    [audioUnlocked, dashboard?.household.timezone, loadDashboard, playMessage, settings, showToast]
+    [audioUnlocked, dashboard?.household.timezone, loadDashboard, playMessage, settings, showToast, tx]
   );
 
   const handleDeviceRevoked = useCallback(() => {
@@ -249,7 +266,11 @@ export function KioskPage() {
       });
       setActiveCall({ session: res.call, direction: "outgoing" });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : `${contactName}さんへの発信に失敗しました`);
+      showToast(
+        err instanceof Error
+          ? err.message
+          : tx(`${contactName}さんへの発信に失敗しました`, `Failed to call ${contactName}`)
+      );
     }
   };
 
@@ -265,9 +286,16 @@ export function KioskPage() {
       setDashboard((prev) =>
         prev && prev.device ? { ...prev, device: { ...prev.device, settings: res.settings } } : prev
       );
-      showToast(next ? "見守り自動応答をオンにしました" : "自動応答を停止しました（ボタンを押した時だけつながります）");
+      showToast(
+        next
+          ? tx("見守り自動応答をオンにしました", "Auto-answer turned ON")
+          : tx(
+              "自動応答を停止しました（ボタンを押した時だけつながります）",
+              "Auto-answer turned OFF (calls require pressing Answer)"
+            )
+      );
     } catch {
-      showToast("設定の変更に失敗しました");
+      showToast(tx("設定の変更に失敗しました", "Failed to update setting"));
     }
   };
 
@@ -336,12 +364,20 @@ export function KioskPage() {
       setDashboard((prev) =>
         prev && prev.device ? { ...prev, device: { ...prev.device, todayCheckin: res.checkin } } : prev
       );
-      showToast("おはようございます！家族へ元気を伝えました");
+      showToast(
+        tx("おはようございます！家族へ元気を伝えました", "Good morning! Your family has been notified.")
+      );
       if (audioUnlocked) {
-        speakJapaneseText("おはようございます。家族へお知らせしました。今日も良い一日になりますように。");
+        speakText(
+          tx(
+            "おはようございます。家族へお知らせしました。今日も良い一日になりますように。",
+            "Good morning! I let your family know you are doing well. Have a wonderful day!"
+          ),
+          lang
+        );
       }
     } catch {
-      showToast("送信に失敗しました。もう一度押してください");
+      showToast(tx("送信に失敗しました。もう一度押してください", "Failed to send. Please try again."));
     } finally {
       setCheckinBusy(false);
     }
@@ -359,15 +395,34 @@ export function KioskPage() {
       setStoredDeviceToken(res.deviceToken);
       setPaired(true);
     } catch (err) {
-      setPairingError(err instanceof Error ? err.message : "ペアリングに失敗しました");
+      setPairingError(err instanceof Error ? err.message : tx("ペアリングに失敗しました", "Pairing failed"));
     } finally {
       setPairingLoading(false);
     }
   };
 
   const currentHour = getLocalHourInZone(now, dashboard?.household.timezone);
-  const clockText = formatJaClock(now);
-  const dateText = formatJaDate(now);
+  const clockText = formatClock(now, locale);
+  const dateText = formatDate(now, locale);
+
+  const weatherDisplay = useMemo(() => {
+    const w = dashboard?.weather;
+    if (!w) return null;
+    const desc = describeWeatherCode(w.current.weatherCode, lang);
+    const today = w.daily[0];
+    const advice = buildWeatherAdvice(
+      today?.tempMax ?? w.current.temperature,
+      today?.tempMin ?? w.current.temperature,
+      today?.precipProbability ?? 0,
+      w.current.weatherCode,
+      lang
+    );
+    return {
+      ...w,
+      current: { ...w.current, icon: desc.icon, label: desc.label },
+      advice,
+    };
+  }, [dashboard?.weather, lang]);
 
   const showNightOverlay = useMemo(() => {
     if (manualNight) return true;
@@ -389,11 +444,19 @@ export function KioskPage() {
   // 未ペアリング画面
   if (!paired) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-900 p-6 text-white">
+      <div className="safe-top safe-bottom relative flex min-h-screen items-center justify-center bg-slate-900 p-6 text-white">
+        <div className="absolute right-4 top-4 safe-top">
+          <LanguageSwitcher variant="dark" />
+        </div>
         <div className="w-full max-w-lg rounded-3xl bg-slate-800 p-8 shadow-2xl ring-1 ring-white/10">
-          <h1 className="text-3xl font-bold">実家タブレットの初期登録</h1>
+          <h1 className="text-3xl font-bold">
+            {tx("実家タブレットの初期登録", "Pair Home Tablet")}
+          </h1>
           <p className="mt-2 text-lg text-slate-300">
-            管理画面（/admin）で発行した6桁のペアリングコードを入力してください。
+            {tx(
+              "管理画面（/admin）で発行した6桁のペアリングコードを入力してください。",
+              "Enter the 6-digit pairing code generated in the Admin Console (/admin)."
+            )}
           </p>
           <form onSubmit={handlePairSubmit} className="mt-6 space-y-5">
             <input
@@ -415,7 +478,9 @@ export function KioskPage() {
               disabled={pairingLoading || pairingCode.length !== 6}
               className="w-full rounded-2xl bg-teal-500 py-4 text-2xl font-bold text-slate-950 shadow-lg hover:bg-teal-400 disabled:opacity-40"
             >
-              {pairingLoading ? "接続中..." : "タブレットを登録する"}
+              {pairingLoading
+                ? tx("接続中...", "Connecting...")
+                : tx("タブレットを登録する", "Register Tablet")}
             </button>
           </form>
         </div>
@@ -434,12 +499,20 @@ export function KioskPage() {
           type="button"
           onClick={() => {
             setAudioUnlocked(true);
-            showToast("音声の自動再生・読み上げが有効になりました");
+            showToast(
+              tx(
+                "音声の自動再生・読み上げが有効になりました",
+                "Automatic voice playback & read-aloud enabled"
+              )
+            );
           }}
           className="safe-header flex w-full items-center justify-center gap-3 bg-amber-400 px-4 pb-3 text-xl font-bold text-slate-950 shadow"
         >
           <Volume2 className="h-7 w-7" />
-          ここを1回タップすると、伝言の自動読み上げ・自動再生が有効になります
+          {tx(
+            "ここを1回タップすると、伝言の自動読み上げ・自動再生が有効になります",
+            "Tap once here to enable automatic voice playback & message read-aloud"
+          )}
         </button>
       )}
 
@@ -454,7 +527,7 @@ export function KioskPage() {
               }`}
             >
               {connected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-              {connected ? "オンライン" : "再接続中"}
+              {connected ? tx("オンライン", "Online") : tx("再接続中", "Reconnecting")}
             </span>
           </div>
           <div className="mt-1 flex items-baseline gap-4">
@@ -465,33 +538,37 @@ export function KioskPage() {
 
         {/* 天気予報カード */}
         <div className="rounded-2xl bg-white/10 px-5 py-3.5 backdrop-blur lg:col-span-7">
-          {dashboard?.weather ? (
+          {weatherDisplay ? (
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-4">
-                <span className="text-5xl">{dashboard.weather.current.icon}</span>
+                <span className="text-5xl">{weatherDisplay.current.icon}</span>
                 <div>
                   <div className="text-sm font-medium text-teal-200">
-                    {dashboard.weather.locationName}の天気
+                    {tx(`${weatherDisplay.locationName}の天気`, `Weather in ${weatherDisplay.locationName}`)}
                   </div>
                   <div className="flex items-baseline gap-3">
-                    <span className="text-4xl font-extrabold">{dashboard.weather.current.temperature}°C</span>
-                    <span className="text-xl font-bold">{dashboard.weather.current.label}</span>
+                    <span className="text-4xl font-extrabold">{weatherDisplay.current.temperature}°C</span>
+                    <span className="text-xl font-bold">{weatherDisplay.current.label}</span>
                   </div>
                 </div>
               </div>
               <div className="flex-1 text-right">
-                {dashboard.weather.daily[0] && (
+                {weatherDisplay.daily[0] && (
                   <div className="text-lg font-semibold text-slate-100">
-                    最高 <span className="text-amber-300">{dashboard.weather.daily[0].tempMax}°</span> / 最低{" "}
-                    <span className="text-sky-300">{dashboard.weather.daily[0].tempMin}°</span> ・降水確率{" "}
-                    {dashboard.weather.daily[0].precipProbability}%
+                    {tx("最高", "High")}{" "}
+                    <span className="text-amber-300">{weatherDisplay.daily[0].tempMax}°</span> /{" "}
+                    {tx("最低", "Low")}{" "}
+                    <span className="text-sky-300">{weatherDisplay.daily[0].tempMin}°</span> ・{" "}
+                    {tx("降水確率", "Rain")} {weatherDisplay.daily[0].precipProbability}%
                   </div>
                 )}
-                <p className="mt-1 text-base font-medium text-amber-200">{dashboard.weather.advice}</p>
+                <p className="mt-1 text-base font-medium text-amber-200">{weatherDisplay.advice}</p>
               </div>
             </div>
           ) : (
-            <p className="text-lg text-slate-300">天気情報を読み込み中...</p>
+            <p className="text-lg text-slate-300">
+              {tx("天気情報を読み込み中...", "Loading weather...")}
+            </p>
           )}
         </div>
       </header>
@@ -506,7 +583,7 @@ export function KioskPage() {
             className="animate-soft-pulse flex w-full items-center justify-center gap-4 rounded-3xl bg-gradient-to-r from-amber-400 via-orange-400 to-amber-500 px-8 py-6 text-3xl font-extrabold text-slate-950 shadow-xl transition active:scale-[0.99]"
           >
             <Sun className="h-11 w-11" />
-            おはよう！（今日も元気だよ）
+            {tx("おはよう！（今日も元気だよ）", "Good Morning! (I'm Doing Well)")}
           </button>
         </div>
       )}
@@ -515,12 +592,12 @@ export function KioskPage() {
         <div className="px-6 pt-3">
           <div className="flex items-center gap-2 rounded-2xl bg-emerald-100 px-5 py-2.5 text-lg font-bold text-emerald-900">
             <CheckCircle2 className="h-6 w-6 text-emerald-600" />
-            きょうのおはよう確認ずみ（
-            {new Date(dashboard.device.todayCheckin.createdAt).toLocaleTimeString("ja-JP", {
+            {tx("きょうのおはよう確認ずみ（", "Today's check-in complete (")}
+            {new Date(dashboard.device.todayCheckin.createdAt).toLocaleTimeString(locale, {
               hour: "2-digit",
               minute: "2-digit",
             })}
-            ）
+            {tx("）", ")")}
           </div>
         </div>
       )}
@@ -532,18 +609,20 @@ export function KioskPage() {
           <div className="flex items-center justify-between border-b border-slate-200 pb-3">
             <h2 className="flex items-center gap-2 text-2xl font-extrabold text-slate-900">
               <MessageSquare className="h-7 w-7 text-teal-600" />
-              家族からの伝言
+              {tx("家族からの伝言", "Family Messages")}
             </h2>
             {unreadMessages.length > 0 && (
               <span className="rounded-full bg-orange-500 px-3.5 py-1 text-lg font-extrabold text-white">
-                新着 {unreadMessages.length}件
+                {tx(`新着 ${unreadMessages.length}件`, `${unreadMessages.length} New`)}
               </span>
             )}
           </div>
 
           <div className="mt-4 flex-1 space-y-3 overflow-y-auto pr-1">
             {(dashboard?.messages ?? []).length === 0 ? (
-              <p className="py-10 text-center text-xl text-slate-400">まだ伝言はありません</p>
+              <p className="py-10 text-center text-xl text-slate-400">
+                {tx("まだ伝言はありません", "No messages yet")}
+              </p>
             ) : (
               (dashboard?.messages ?? []).slice(0, 6).map((msg) => {
                 const isUnread = !msg.readAt;
@@ -566,7 +645,7 @@ export function KioskPage() {
                           </span>
                         )}
                         <span className="text-sm text-slate-500">
-                          {new Date(msg.createdAt).toLocaleString("ja-JP", {
+                          {new Date(msg.createdAt).toLocaleString(locale, {
                             month: "numeric",
                             day: "numeric",
                             hour: "2-digit",
@@ -584,12 +663,17 @@ export function KioskPage() {
                         }`}
                       >
                         {isPlaying ? <VolumeX className="h-6 w-6" /> : <Volume2 className="h-6 w-6" />}
-                        {isPlaying ? "とめる" : "きく"}
+                        {isPlaying ? tx("とめる", "Stop") : tx("きく", "Play")}
                       </button>
                     </div>
                     <p className="mt-2.5 text-2xl font-bold leading-relaxed text-slate-900">
                       {msg.transcriptText ||
-                        (msg.type === "audio" ? "（音声メッセージ —「きく」を押して再生）" : "")}
+                        (msg.type === "audio"
+                          ? tx(
+                              "（音声メッセージ —「きく」を押して再生）",
+                              "(Voice message — Tap Play to listen)"
+                            )
+                          : "")}
                     </p>
                   </div>
                 );
@@ -602,12 +686,16 @@ export function KioskPage() {
         <section className="flex min-h-0 flex-col rounded-3xl bg-white p-4 shadow-md ring-1 ring-slate-200 lg:col-span-3">
           <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
             <Calendar className="h-7 w-7 text-sky-600" />
-            <h2 className="text-2xl font-extrabold text-slate-900">これからの予定</h2>
+            <h2 className="text-2xl font-extrabold text-slate-900">
+              {tx("これからの予定", "Upcoming Events")}
+            </h2>
           </div>
 
           <div className="mt-4 flex-1 space-y-3 overflow-y-auto">
             {(dashboard?.events ?? []).length === 0 ? (
-              <p className="py-10 text-center text-xl text-slate-400">予定はありません</p>
+              <p className="py-10 text-center text-xl text-slate-400">
+                {tx("予定はありません", "No upcoming events")}
+              </p>
             ) : (
               (dashboard?.events ?? []).slice(0, 6).map((ev) => (
                 <div
@@ -616,7 +704,7 @@ export function KioskPage() {
                   className="rounded-2xl border border-slate-200 border-l-8 bg-slate-50 p-3.5"
                 >
                   <div className="text-base font-bold text-slate-600">
-                    {formatEventTime(ev.startAt, ev.allDay)}
+                    {formatEventTime(ev.startAt, ev.allDay, locale, lang)}
                   </div>
                   <div className="mt-1 text-xl font-extrabold text-slate-900">{ev.title}</div>
                   {ev.description && <p className="mt-1 text-base text-slate-600">{ev.description}</p>}
@@ -645,7 +733,7 @@ export function KioskPage() {
       {/* 下部アクションバー: 登録済み家族との通話 & 操作 */}
       <footer className="safe-bottom flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-4 shadow-inner">
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-lg font-bold text-slate-600">テレビ電話:</span>
+          <span className="text-lg font-bold text-slate-600">{tx("テレビ電話:", "Video Call:")}</span>
           {(dashboard?.contacts ?? []).map((contact) => (
             <button
               key={contact.id}
@@ -670,7 +758,7 @@ export function KioskPage() {
             }`}
           >
             {settings.allowAutoAnswer ? <Shield className="h-5 w-5" /> : <ShieldOff className="h-5 w-5" />}
-            {settings.allowAutoAnswer ? "自動応答ON" : "自動応答OFF"}
+            {settings.allowAutoAnswer ? tx("自動応答ON", "Auto-Answer ON") : tx("自動応答OFF", "Auto-Answer OFF")}
           </button>
           <button
             type="button"
@@ -678,7 +766,7 @@ export function KioskPage() {
             className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2.5 text-base font-bold text-slate-700 hover:bg-slate-200"
           >
             <RefreshCw className="h-5 w-5" />
-            更新
+            {tx("更新", "Refresh")}
           </button>
           <button
             type="button"
@@ -686,7 +774,7 @@ export function KioskPage() {
             className="flex items-center gap-1.5 rounded-xl bg-slate-800 px-4 py-2.5 text-base font-bold text-amber-200 hover:bg-slate-700"
           >
             <Moon className="h-5 w-5" />
-            おやすみ画面
+            {tx("おやすみ画面", "Night Mode")}
           </button>
           <button
             type="button"
@@ -700,7 +788,7 @@ export function KioskPage() {
             className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2.5 text-base font-bold text-slate-700 hover:bg-slate-200"
           >
             <Maximize className="h-5 w-5" />
-            全画面
+            {tx("全画面", "Fullscreen")}
           </button>
         </div>
       </footer>

@@ -1,4 +1,5 @@
 import { Moon } from "lucide-react";
+import { useI18n } from "../lib/i18n";
 
 interface NightOverlayProps {
   visible: boolean;
@@ -13,6 +14,7 @@ interface NightOverlayProps {
  * 眩しさを抑えつつ時刻だけを淡く表示し、画面タップで一時的に通常表示へ復帰できる。
  */
 export function NightOverlay({ visible, opacity, clockText, dateText, onWake }: NightOverlayProps) {
+  const { tx } = useI18n();
   if (!visible) return null;
 
   return (
@@ -26,7 +28,10 @@ export function NightOverlay({ visible, opacity, clockText, dateText, onWake }: 
         <div className="text-8xl font-light tracking-wider tabular-nums">{clockText}</div>
         <div className="mt-3 text-2xl">{dateText}</div>
         <p className="mt-10 rounded-full border border-slate-500/30 px-5 py-2 text-base text-slate-400/75">
-          おやすみモード中 — 画面をタップすると明るくなります
+          {tx(
+            "おやすみモード中 — 画面をタップすると明るくなります",
+            "Night mode — Tap anywhere to wake"
+          )}
         </p>
       </div>
     </div>

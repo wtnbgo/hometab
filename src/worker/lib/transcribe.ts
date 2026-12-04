@@ -1,3 +1,4 @@
+import type { AppLanguage } from "@shared/schemas";
 import type { Env } from "../env";
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -22,7 +23,8 @@ export interface TranscribeResult {
 export async function transcribeAudio(
   env: Env,
   audioBuffer: ArrayBuffer,
-  fallbackText?: string | null
+  fallbackText?: string | null,
+  language: AppLanguage = "ja"
 ): Promise<TranscribeResult> {
   if (!env.AI) {
     return {
@@ -36,11 +38,11 @@ export async function transcribeAudio(
     return { text: fallbackText?.trim() || null, status: "failed" };
   }
 
-  // 1) whisper-large-v3-turbo (高精度・日本語対応、base64入力)
+  // 1) whisper-large-v3-turbo (高精度・多言語対応、base64入力)
   try {
     const result = (await env.AI.run("@cf/openai/whisper-large-v3-turbo" as keyof AiModels, {
       audio: uint8ToBase64(bytes),
-      language: "ja",
+      language,
     } as Record<string, unknown>)) as { text?: string };
 
     const text = result?.text?.trim();

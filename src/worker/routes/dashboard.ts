@@ -23,6 +23,7 @@ dashboardRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiSc
   }
 
   const tz = household.timezone || c.env.TIMEZONE || "Asia/Tokyo";
+  const lang = household.language === "en" ? "en" : "ja";
   const todayStr = getLocalDateString(now, tz);
 
   // 端末情報の取得 & デバイスアクセス時は lastSeenAt を更新
@@ -69,7 +70,7 @@ dashboardRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiSc
   const startOfToday = getLocalStartOfDayUtcIso(now, tz);
 
   const [weather, eventRows, messageRows, photoRows, contactRows] = await Promise.all([
-    fetchWeather(household.locationName, household.lat, household.lon, tz),
+    fetchWeather(household.locationName, household.lat, household.lon, tz, lang),
     db
       .select()
       .from(calendarEvents)
@@ -126,6 +127,7 @@ dashboardRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiSc
       lat: household.lat,
       lon: household.lon,
       timezone: tz,
+      language: lang,
     },
     device: deviceSummary,
     weather,

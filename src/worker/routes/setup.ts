@@ -28,6 +28,7 @@ setupRoutes.get("/status", async (c) => {
   return c.json({
     initialized: Boolean(household),
     householdName: household?.householdName ?? null,
+    language: household?.language === "en" ? "en" : "ja",
     requiresSetupToken: !isLocal || hasSetupToken,
     setupBlocked: !household && !isLocal && !hasSetupToken,
   });
@@ -95,14 +96,15 @@ setupRoutes.post("/", async (c) => {
   try {
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `INSERT INTO household_settings (id, household_name, location_name, lat, lon, timezone, created_at, updated_at)
-         VALUES ('default', ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO household_settings (id, household_name, location_name, lat, lon, timezone, language, created_at, updated_at)
+         VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         data.householdName,
         data.locationName,
         data.lat,
         data.lon,
         c.env.TIMEZONE ?? "Asia/Tokyo",
+        data.language,
         now,
         now
       ),

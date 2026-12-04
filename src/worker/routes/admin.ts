@@ -6,7 +6,7 @@ import type { AppBindings } from "../env";
 import { apiKeys, getDb, householdSettings, invites, users } from "../db";
 import { generateId, generateToken, sha256Hex } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
-import { disconnectSockets } from "../lib/realtime";
+import { broadcastEvent, disconnectSockets } from "../lib/realtime";
 
 export const adminRoutes = new Hono<AppBindings>();
 
@@ -40,12 +40,14 @@ adminRoutes.patch("/household", async (c) => {
       lat: parsed.data.lat ?? existing.lat,
       lon: parsed.data.lon ?? existing.lon,
       timezone: parsed.data.timezone ?? existing.timezone,
+      language: parsed.data.language ?? existing.language,
       updatedAt: nowIso,
     })
     .where(eq(householdSettings.id, "default"))
     .run();
 
   const updated = await db.select().from(householdSettings).where(eq(householdSettings.id, "default")).get();
+  c.executionCtx.waitUntil(broadcastEvent(c.env, { type: "calendar:changed" }));
   return c.json({ ok: true, household: updated });
 });
 

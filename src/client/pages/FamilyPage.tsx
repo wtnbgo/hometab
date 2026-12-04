@@ -34,6 +34,7 @@ import type {
 import { apiFetch } from "../lib/api";
 import { useRealtime } from "../lib/realtime";
 import { subscribeWebPush, unsubscribeWebPush } from "../lib/push";
+import { LanguageSwitcher, useI18n } from "../lib/i18n";
 import { VoiceRecorder } from "../components/VoiceRecorder";
 import { VideoCallModal, type ActiveCallState } from "../components/VideoCallModal";
 
@@ -49,6 +50,7 @@ interface AuthMeResponse {
 
 export function FamilyPage() {
   const navigate = useNavigate();
+  const { locale, tx } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
   const [user, setUser] = useState<AuthMeResponse["principal"] | null>(null);
   const [tab, setTab] = useState<TabKey>("messages");
@@ -172,7 +174,12 @@ export function FamilyPage() {
         setDevices((prev) =>
           prev.map((d) => (d.id === event.checkin.deviceId ? { ...d, todayCheckin: event.checkin } : d))
         );
-        flash("実家タブレットから「おはよう！」が届きました！");
+        flash(
+          tx(
+            "実家タブレットから「おはよう！」が届きました！",
+            "Received a Good Morning check-in from the home tablet!"
+          )
+        );
       } else if (event.type === "presence:update") {
         setDevices((prev) =>
           prev.map((d) =>
@@ -192,7 +199,7 @@ export function FamilyPage() {
         callSignalHandlerRef.current?.(event);
       }
     },
-    [loadAll]
+    [loadAll, tx]
   );
 
   const { send: sendRealtime } = useRealtime(Boolean(user), "user", handleRealtime);
@@ -206,7 +213,7 @@ export function FamilyPage() {
       });
       setActiveCall({ session: res.call, direction: "outgoing" });
     } catch (err) {
-      flash(err instanceof Error ? err.message : "発信に失敗しました");
+      flash(err instanceof Error ? err.message : tx("発信に失敗しました", "Failed to start call"));
     } finally {
       setCallingBusy(false);
     }
@@ -230,7 +237,12 @@ export function FamilyPage() {
       body: fd,
     });
     setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [res.message, ...prev]));
-    flash("音声伝言を送信しました（自動テキスト化完了）");
+    flash(
+      tx(
+        "音声伝言を送信しました（自動テキスト化完了）",
+        "Voice message sent (auto-transcribed)"
+      )
+    );
   };
 
   const handleSendText = async (e: React.FormEvent) => {
@@ -244,7 +256,7 @@ export function FamilyPage() {
       });
       setMessages((prev) => (prev.some((m) => m.id === res.message.id) ? prev : [res.message, ...prev]));
       setTextBody("");
-      flash("テキスト伝言を送信しました");
+      flash(tx("テキスト伝言を送信しました", "Text message sent"));
     } finally {
       setSendingText(false);
     }
@@ -273,7 +285,7 @@ export function FamilyPage() {
       setEvTitle("");
       setEvDesc("");
       await loadAll();
-      flash("共通カレンダーに予定を登録しました");
+      flash(tx("共通カレンダーに予定を登録しました", "Event added to shared calendar"));
     } finally {
       setSavingEvent(false);
     }
@@ -296,7 +308,7 @@ export function FamilyPage() {
       setPhotoFile(null);
       setPhotoCaption("");
       await loadAll();
-      flash("写真をスライドショーに追加しました");
+      flash(tx("写真をスライドショーに追加しました", "Photo added to slideshow"));
     } finally {
       setUploadingPhoto(false);
     }
@@ -330,9 +342,9 @@ export function FamilyPage() {
       });
       setUser((prev) => (prev ? { ...prev, user: { ...prev.user, name: res.name } } : prev));
       setEditingName(false);
-      flash(`表示名を「${res.name}」に変更しました`);
+      flash(tx(`表示名を「${res.name}」に変更しました`, `Display name updated to "${res.name}"`));
     } catch (err) {
-      flash(err instanceof Error ? err.message : "名前の変更に失敗しました");
+      flash(err instanceof Error ? err.message : tx("名前の変更に失敗しました", "Failed to update name"));
     } finally {
       setSavingName(false);
     }
@@ -346,35 +358,38 @@ export function FamilyPage() {
       <header className="safe-header sticky top-0 z-20 bg-slate-900 px-4 pb-3.5 text-white shadow">
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="text-lg font-bold">HomeTab 家族アプリ</h1>
+            <h1 className="text-lg font-bold">{tx("HomeTab 家族アプリ", "HomeTab Family")}</h1>
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-300">
-              <span className="truncate">{user?.user.name ?? ""} としてログイン中</span>
+              <span className="truncate">
+                {tx(`${user?.user.name ?? ""} としてログイン中`, `Signed in as ${user?.user.name ?? ""}`)}
+              </span>
               <button
                 type="button"
                 onClick={handleOpenNameEdit}
                 className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold text-teal-200 hover:bg-white/20"
-                title="自分の表示名を変更"
+                title={tx("自分の表示名を変更", "Edit your display name")}
               >
                 <Pencil className="h-3 w-3" />
-                名前変更
+                {tx("名前変更", "Rename")}
               </button>
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <LanguageSwitcher variant="dark" />
             {user?.user.role === "admin" && (
               <Link
                 to="/admin"
                 className="flex items-center gap-1 rounded-xl bg-white/10 px-3 py-2 text-xs font-semibold hover:bg-white/20"
               >
                 <Settings className="h-4 w-4" />
-                管理画面
+                {tx("管理画面", "Admin")}
               </Link>
             )}
             <button
               type="button"
               onClick={handleLogout}
               className="rounded-xl bg-white/10 p-2 text-slate-200 hover:bg-white/20"
-              aria-label="ログアウト"
+              aria-label={tx("ログアウト", "Sign Out")}
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -394,9 +409,14 @@ export function FamilyPage() {
             className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5 shadow-2xl"
           >
             <div>
-              <h2 className="text-base font-bold text-slate-900">自分の表示名を変更</h2>
+              <h2 className="text-base font-bold text-slate-900">
+                {tx("自分の表示名を変更", "Edit Display Name")}
+              </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                実家タブレットの伝言やテレビ電話ボタンに表示される名前です。
+                {tx(
+                  "実家タブレットの伝言やテレビ電話ボタンに表示される名前です。",
+                  "This name appears on messages and video call buttons on the home tablet."
+                )}
               </p>
             </div>
             <input
@@ -405,7 +425,7 @@ export function FamilyPage() {
               maxLength={60}
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
-              placeholder="例: 太郎、お兄ちゃん"
+              placeholder={tx("例: 太郎、お兄ちゃん", "e.g., Alex, Mom")}
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base focus:border-teal-500 focus:outline-none"
             />
             <div className="flex justify-end gap-2">
@@ -414,14 +434,14 @@ export function FamilyPage() {
                 onClick={() => setEditingName(false)}
                 className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700"
               >
-                キャンセル
+                {tx("キャンセル", "Cancel")}
               </button>
               <button
                 type="submit"
                 disabled={savingName}
                 className="rounded-xl bg-teal-600 px-4 py-2 text-sm font-bold text-white hover:bg-teal-700 disabled:opacity-50"
               >
-                {savingName ? "保存中..." : "保存する"}
+                {savingName ? tx("保存中...", "Saving...") : tx("保存する", "Save")}
               </button>
             </div>
           </form>
@@ -433,9 +453,11 @@ export function FamilyPage() {
         <section className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-xs font-semibold text-slate-500">実家タブレットの見守り状況</p>
+              <p className="text-xs font-semibold text-slate-500">
+                {tx("実家タブレットの見守り状況", "Home Tablet Status")}
+              </p>
               <h2 className="text-base font-bold text-slate-900">
-                {primaryDevice ? primaryDevice.name : "まだタブレットが登録されていません"}
+                {primaryDevice ? primaryDevice.name : tx("まだタブレットが登録されていません", "No tablet paired yet")}
               </h2>
             </div>
             {primaryDevice && (
@@ -447,7 +469,7 @@ export function FamilyPage() {
                 }`}
               >
                 {primaryDevice.online ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-                {primaryDevice.online ? "オンライン" : "オフライン"}
+                {primaryDevice.online ? tx("オンライン", "Online") : tx("オフライン", "Offline")}
               </span>
             )}
           </div>
@@ -463,15 +485,18 @@ export function FamilyPage() {
               >
                 <Sun className="h-4 w-4 text-amber-500" />
                 {primaryDevice.todayCheckin
-                  ? `今日のおはよう確認済み (${new Date(primaryDevice.todayCheckin.createdAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })})`
-                  : "今日のおはよう：まだ押されていません"}
+                  ? tx(
+                      `今日のおはよう確認済み (${new Date(primaryDevice.todayCheckin.createdAt).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })})`,
+                      `Morning check-in done (${new Date(primaryDevice.todayCheckin.createdAt).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })})`
+                    )
+                  : tx("今日のおはよう：まだ押されていません", "Morning check-in: Not yet today")}
               </div>
               <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <CheckCircle2 className="h-4 w-4 text-teal-600" />
-                最終操作:{" "}
+                {tx("最終操作:", "Last activity:")}{" "}
                 {primaryDevice.lastInteractionAt
-                  ? new Date(primaryDevice.lastInteractionAt).toLocaleString("ja-JP")
-                  : "記録なし"}
+                  ? new Date(primaryDevice.lastInteractionAt).toLocaleString(locale)
+                  : tx("記録なし", "No activity yet")}
               </div>
             </div>
           )}
@@ -495,7 +520,7 @@ export function FamilyPage() {
                 }`}
               >
                 <Mic className="h-4 w-4" />
-                音声で送る（おすすめ）
+                {tx("音声で送る（おすすめ）", "Voice (Recommended)")}
               </button>
               <button
                 type="button"
@@ -505,7 +530,7 @@ export function FamilyPage() {
                 }`}
               >
                 <Type className="h-4 w-4" />
-                テキストで送る
+                {tx("テキストで送る", "Text Message")}
               </button>
             </div>
 
@@ -521,7 +546,10 @@ export function FamilyPage() {
                   required
                   value={textBody}
                   onChange={(e) => setTextBody(e.target.value)}
-                  placeholder="実家へ伝えたいメッセージを入力（タブレットで自動読み上げも可能です）"
+                  placeholder={tx(
+                    "実家へ伝えたいメッセージを入力（タブレットで自動読み上げも可能です）",
+                    "Write a message for the home tablet (can be read aloud automatically)"
+                  )}
                   className="w-full rounded-xl border border-slate-300 p-3 text-base focus:border-teal-500 focus:outline-none"
                 />
                 <button
@@ -530,33 +558,33 @@ export function FamilyPage() {
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-teal-600 py-3 font-bold text-white shadow hover:bg-teal-700 disabled:opacity-50"
                 >
                   <Send className="h-4 w-4" />
-                  {sendingText ? "送信中..." : "テキスト伝言を送る"}
+                  {sendingText ? tx("送信中...", "Sending...") : tx("テキスト伝言を送る", "Send Text Message")}
                 </button>
               </form>
             )}
 
             <div className="space-y-2.5">
-              <h3 className="text-sm font-bold text-slate-600">最近の伝言</h3>
+              <h3 className="text-sm font-bold text-slate-600">{tx("最近の伝言", "Recent Messages")}</h3>
               {messages.map((m) => (
                 <div key={m.id} className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-slate-900">{m.senderName}</span>
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">
-                        {m.type === "audio" ? "音声" : "テキスト"}
+                        {m.type === "audio" ? tx("音声", "Voice") : tx("テキスト", "Text")}
                       </span>
                       {m.readAt ? (
                         <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-emerald-600">
                           <Check className="h-3.5 w-3.5" />
-                          既読
+                          {tx("既読", "Read")}
                         </span>
                       ) : (
-                        <span className="text-xs font-semibold text-orange-600">未読</span>
+                        <span className="text-xs font-semibold text-orange-600">{tx("未読", "Unread")}</span>
                       )}
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="text-xs text-slate-400">
-                        {new Date(m.createdAt).toLocaleString("ja-JP", {
+                        {new Date(m.createdAt).toLocaleString(locale, {
                           month: "numeric",
                           day: "numeric",
                           hour: "2-digit",
@@ -567,7 +595,7 @@ export function FamilyPage() {
                         type="button"
                         onClick={() => void handleDeleteMessage(m.id)}
                         className="text-slate-400 hover:text-rose-600"
-                        aria-label="削除"
+                        aria-label={tx("削除", "Delete")}
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -592,14 +620,17 @@ export function FamilyPage() {
             >
               <h3 className="flex items-center gap-1.5 font-bold text-slate-800">
                 <Plus className="h-4 w-4 text-teal-600" />
-                予定を登録
+                {tx("予定を登録", "Add Event")}
               </h3>
               <input
                 type="text"
                 required
                 value={evTitle}
                 onChange={(e) => setEvTitle(e.target.value)}
-                placeholder="予定タイトル（例: 病院の予約、孫が遊びに行くよ）"
+                placeholder={tx(
+                  "予定タイトル（例: 病院の予約、孫が遊びに行くよ）",
+                  "Event title (e.g., Doctor appointment, Grandkids visiting)"
+                )}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm"
               />
               <div className="flex flex-wrap items-center gap-3">
@@ -617,14 +648,14 @@ export function FamilyPage() {
                     onChange={(e) => setEvAllDay(e.target.checked)}
                     className="h-4 w-4 rounded"
                   />
-                  終日
+                  {tx("終日", "All day")}
                 </label>
               </div>
               <input
                 type="text"
                 value={evDesc}
                 onChange={(e) => setEvDesc(e.target.value)}
-                placeholder="メモ（任意）"
+                placeholder={tx("メモ（任意）", "Note (optional)")}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
               />
               <button
@@ -632,7 +663,7 @@ export function FamilyPage() {
                 disabled={savingEvent}
                 className="w-full rounded-xl bg-teal-600 py-2.5 font-bold text-white hover:bg-teal-700 disabled:opacity-50"
               >
-                {savingEvent ? "登録中..." : "共通カレンダーに追加"}
+                {savingEvent ? tx("登録中...", "Saving...") : tx("共通カレンダーに追加", "Add to Shared Calendar")}
               </button>
             </form>
 
@@ -644,14 +675,14 @@ export function FamilyPage() {
                 >
                   <div>
                     <div className="text-xs font-semibold text-teal-700">
-                      {new Date(ev.startAt).toLocaleString("ja-JP", {
+                      {new Date(ev.startAt).toLocaleString(locale, {
                         month: "numeric",
                         day: "numeric",
                         weekday: "short",
                         hour: ev.allDay ? undefined : "2-digit",
                         minute: ev.allDay ? undefined : "2-digit",
                       })}
-                      {ev.allDay ? " 終日" : ""}
+                      {ev.allDay ? tx(" 終日", " All day") : ""}
                     </div>
                     <div className="font-bold text-slate-900">{ev.title}</div>
                     {ev.description && <div className="text-xs text-slate-500">{ev.description}</div>}
@@ -660,7 +691,7 @@ export function FamilyPage() {
                     type="button"
                     onClick={() => void handleDeleteEvent(ev.id)}
                     className="text-slate-400 hover:text-rose-600"
-                    aria-label="予定を削除"
+                    aria-label={tx("予定を削除", "Delete event")}
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -679,7 +710,7 @@ export function FamilyPage() {
             >
               <h3 className="flex items-center gap-1.5 font-bold text-slate-800">
                 <Upload className="h-4 w-4 text-teal-600" />
-                実家スライドショーへ写真を追加
+                {tx("実家スライドショーへ写真を追加", "Add Photo to Tablet Slideshow")}
               </h3>
               <input
                 type="file"
@@ -692,7 +723,7 @@ export function FamilyPage() {
                 type="text"
                 value={photoCaption}
                 onChange={(e) => setPhotoCaption(e.target.value)}
-                placeholder="写真の一言コメント（任意）"
+                placeholder={tx("写真の一言コメント（任意）", "Caption (optional)")}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
               />
               <button
@@ -700,7 +731,7 @@ export function FamilyPage() {
                 disabled={uploadingPhoto || !photoFile}
                 className="w-full rounded-xl bg-teal-600 py-2.5 font-bold text-white hover:bg-teal-700 disabled:opacity-50"
               >
-                {uploadingPhoto ? "アップロード中..." : "写真を送る"}
+                {uploadingPhoto ? tx("アップロード中...", "Uploading...") : tx("写真を送る", "Upload Photo")}
               </button>
             </form>
 
@@ -710,13 +741,13 @@ export function FamilyPage() {
                   <img src={p.url} alt={p.caption ?? ""} className="h-36 w-full object-cover" />
                   <div className="flex items-center justify-between p-2.5">
                     <span className="truncate text-xs font-medium text-slate-700">
-                      {p.caption || "キャプションなし"}
+                      {p.caption || tx("キャプションなし", "No caption")}
                     </span>
                     <button
                       type="button"
                       onClick={() => void handleDeletePhoto(p.id)}
                       className="text-slate-400 hover:text-rose-600"
-                      aria-label="削除"
+                      aria-label={tx("削除", "Delete")}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -734,14 +765,24 @@ export function FamilyPage() {
               <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
                 <Video className="h-8 w-8" />
               </div>
-              <h3 className="mt-4 text-lg font-bold text-slate-900">実家とテレビ電話（WebRTC）</h3>
+              <h3 className="mt-4 text-lg font-bold text-slate-900">
+                {tx("実家とテレビ電話（WebRTC）", "Video Call with Home Tablet")}
+              </h3>
               <p className="mt-1 text-sm text-slate-600">
-                登録済み家族メンバーだけが実家のタブレットと安全に通話できます。
+                {tx(
+                  "登録済み家族メンバーだけが実家のタブレットと安全に通話できます。",
+                  "Only registered family members can securely video call the home tablet."
+                )}
               </p>
 
               <div className="mt-5 space-y-2.5">
                 {devices.length === 0 ? (
-                  <p className="text-sm text-slate-500">管理画面から実家タブレットを登録すると発信できます。</p>
+                  <p className="text-sm text-slate-500">
+                    {tx(
+                      "管理画面から実家タブレットを登録すると発信できます。",
+                      "Pair a home tablet in the Admin Console to place calls."
+                    )}
+                  </p>
                 ) : (
                   devices.map((dev) => (
                     <button
@@ -752,7 +793,10 @@ export function FamilyPage() {
                       className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-emerald-600 px-6 py-4 text-lg font-extrabold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-700 active:scale-95 disabled:opacity-50"
                     >
                       <Phone className="h-6 w-6" />
-                      {dev.name} へかける（{dev.online ? "オンライン" : "オフライン"}）
+                      {tx(
+                        `${dev.name} へかける（${dev.online ? "オンライン" : "オフライン"}）`,
+                        `Call ${dev.name} (${dev.online ? "Online" : "Offline"})`
+                      )}
                     </button>
                   ))
                 )}
@@ -764,13 +808,15 @@ export function FamilyPage() {
                 className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
               >
                 <Bell className="h-4 w-4 text-teal-600" />
-                実家からの着信プッシュ通知を有効にする
+                {tx("実家からの着信プッシュ通知を有効にする", "Enable Push Alerts for Incoming Calls")}
               </button>
             </div>
 
             {callLogs.length > 0 && (
               <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
-                <h4 className="mb-2 text-sm font-bold text-slate-700">最近の通話履歴</h4>
+                <h4 className="mb-2 text-sm font-bold text-slate-700">
+                  {tx("最近の通話履歴", "Recent Call History")}
+                </h4>
                 <div className="space-y-2">
                   {callLogs.slice(0, 8).map((log) => (
                     <div
@@ -778,10 +824,13 @@ export function FamilyPage() {
                       className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs"
                     >
                       <span className="font-semibold text-slate-800">
-                        {log.callerType === "device" ? "実家 → 家族" : "家族 → 実家"}（{log.status}）
+                        {log.callerType === "device"
+                          ? tx("実家 → 家族", "Tablet -> Family")
+                          : tx("家族 → 実家", "Family -> Tablet")}
+                        {` (${log.status})`}
                       </span>
                       <span className="text-slate-500">
-                        {new Date(log.startedAt).toLocaleString("ja-JP", {
+                        {new Date(log.startedAt).toLocaleString(locale, {
                           month: "numeric",
                           day: "numeric",
                           hour: "2-digit",
@@ -814,10 +863,10 @@ export function FamilyPage() {
       <nav className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto grid max-w-2xl grid-cols-4">
           {[
-            { key: "messages" as const, label: "伝言", icon: MessageSquare },
-            { key: "calendar" as const, label: "予定", icon: Calendar },
-            { key: "photos" as const, label: "写真", icon: ImageIcon },
-            { key: "call" as const, label: "通話", icon: Phone },
+            { key: "messages" as const, label: tx("伝言", "Messages"), icon: MessageSquare },
+            { key: "calendar" as const, label: tx("予定", "Calendar"), icon: Calendar },
+            { key: "photos" as const, label: tx("写真", "Photos"), icon: ImageIcon },
+            { key: "call" as const, label: tx("通話", "Call"), icon: Phone },
           ].map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;

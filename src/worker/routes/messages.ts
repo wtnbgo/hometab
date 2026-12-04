@@ -3,7 +3,7 @@ import { desc, eq, isNull } from "drizzle-orm";
 import { CreateTextMessageSchema } from "@shared/schemas";
 import type { MessageItem } from "@shared/types";
 import type { AppBindings } from "../env";
-import { devices, getDb, messages } from "../db";
+import { devices, getDb, householdSettings, messages } from "../db";
 import { generateId } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
 import { transcribeAudio } from "../lib/transcribe";
@@ -118,8 +118,15 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
       httpMetadata: { contentType: detected.mime },
     });
 
+    const household = await db
+      .select({ language: householdSettings.language })
+      .from(householdSettings)
+      .where(eq(householdSettings.id, "default"))
+      .get();
+    const speechLang = household?.language === "en" ? "en" : "ja";
+
     const fallbackText = typeof fallbackTranscriptField === "string" ? fallbackTranscriptField : null;
-    const transcription = await transcribeAudio(c.env, audioBuffer, fallbackText);
+    const transcription = await transcribeAudio(c.env, audioBuffer, fallbackText, speechLang);
 
     const senderName = resolveSenderName(typeof senderNameField === "string" ? senderNameField : null);
     const durationNum = typeof durationField === "string" ? Number(durationField) : null;

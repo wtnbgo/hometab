@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Mic, Square, Send, Trash2, Loader2 } from "lucide-react";
+import { useI18n } from "../lib/i18n";
 
 interface VoiceRecorderProps {
   onSend: (audioBlob: Blob, durationSec: number, fallbackTranscript: string) => Promise<void>;
@@ -28,6 +29,7 @@ interface SpeechRecognitionLike {
 }
 
 export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
+  const { locale, tx } = useI18n();
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [recordedBlob, setRecordedBlob] = useState<Blob | null>(null);
@@ -94,7 +96,7 @@ export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
       if (SpeechRec) {
         try {
           const rec = new SpeechRec();
-          rec.lang = "ja-JP";
+          rec.lang = locale;
           rec.continuous = true;
           rec.interimResults = false;
           rec.onresult = (ev) => {
@@ -111,7 +113,12 @@ export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
         }
       }
     } catch {
-      setError("マイクの使用が許可されませんでした。ブラウザのマイク設定を確認してください。");
+      setError(
+        tx(
+          "マイクの使用が許可されませんでした。ブラウザのマイク設定を確認してください。",
+          "Microphone permission denied. Please check your browser microphone settings."
+        )
+      );
     }
   };
 
@@ -150,7 +157,7 @@ export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
       await onSend(recordedBlob, seconds, fallbackTranscript);
       handleReset();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "送信に失敗しました");
+      setError(e instanceof Error ? e.message : tx("送信に失敗しました", "Failed to send"));
     } finally {
       setSending(false);
     }
@@ -166,13 +173,18 @@ export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
               disabled={disabled}
               onClick={startRecording}
               className="flex h-24 w-24 items-center justify-center rounded-full bg-teal-600 text-white shadow-lg shadow-teal-600/30 transition hover:bg-teal-700 active:scale-95 disabled:opacity-50"
-              aria-label="音声録音を開始"
+              aria-label={tx("音声録音を開始", "Start voice recording")}
             >
               <Mic className="h-11 w-11" />
             </button>
-            <p className="mt-3 text-base font-bold text-slate-800">タップして音声伝言を録音</p>
+            <p className="mt-3 text-base font-bold text-slate-800">
+              {tx("タップして音声伝言を録音", "Tap to record a voice message")}
+            </p>
             <p className="mt-1 text-xs text-slate-500">
-              録音した音声は自動でテキスト化され、実家タブレットへ届きます
+              {tx(
+                "録音した音声は自動でテキスト化され、実家タブレットへ届きます",
+                "Your voice message will be automatically transcribed and sent to the home tablet"
+              )}
             </p>
           </>
         )}
@@ -183,28 +195,40 @@ export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
               type="button"
               onClick={stopRecording}
               className="animate-soft-pulse flex h-24 w-24 items-center justify-center rounded-full bg-rose-600 text-white shadow-lg shadow-rose-600/40 transition hover:bg-rose-700 active:scale-95"
-              aria-label="録音を停止"
+              aria-label={tx("録音を停止", "Stop recording")}
             >
               <Square className="h-9 w-9 fill-current" />
             </button>
-            <p className="mt-3 text-lg font-bold text-rose-600">録音中... {seconds}秒</p>
-            <p className="mt-1 text-xs text-slate-500">話し終わったら赤いボタンをタップ</p>
+            <p className="mt-3 text-lg font-bold text-rose-600">
+              {tx(`録音中... ${seconds}秒`, `Recording... ${seconds}s`)}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {tx("話し終わったら赤いボタンをタップ", "Tap the red button when finished")}
+            </p>
           </>
         )}
 
         {recordedBlob && previewUrl && !recording && (
           <div className="w-full space-y-3">
-            <p className="text-sm font-semibold text-teal-800">録音完了（{seconds}秒）</p>
+            <p className="text-sm font-semibold text-teal-800">
+              {tx(`録音完了（${seconds}秒）`, `Recorded (${seconds}s)`)}
+            </p>
             <audio controls src={previewUrl} className="w-full" />
             <div>
               <label className="mb-1 block text-left text-xs font-medium text-slate-600">
-                メモ / 補足テキスト（任意・空欄でもサーバ側で自動文字起こしされます）
+                {tx(
+                  "メモ / 補足テキスト（任意・空欄でもサーバ側で自動文字起こしされます）",
+                  "Note / Optional text (leave blank for automatic server transcription)"
+                )}
               </label>
               <input
                 type="text"
                 value={fallbackTranscript}
                 onChange={(e) => setFallbackTranscript(e.target.value)}
-                placeholder="自動文字起こしの補足や訂正があれば入力"
+                placeholder={tx(
+                  "自動文字起こしの補足や訂正があれば入力",
+                  "Optional note or correction to transcription"
+                )}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-500 focus:outline-none"
               />
             </div>
@@ -216,7 +240,7 @@ export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
                 className="flex items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 <Trash2 className="h-4 w-4" />
-                やり直す
+                {tx("やり直す", "Retake")}
               </button>
               <button
                 type="button"
@@ -225,7 +249,9 @@ export function VoiceRecorder({ onSend, disabled }: VoiceRecorderProps) {
                 className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 py-3 text-base font-bold text-white shadow hover:bg-teal-700 disabled:opacity-50"
               >
                 {sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}
-                {sending ? "文字起こし＆送信中..." : "実家へ送る"}
+                {sending
+                  ? tx("文字起こし＆送信中...", "Transcribing & sending...")
+                  : tx("実家へ送る", "Send to Tablet")}
               </button>
             </div>
           </div>

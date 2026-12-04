@@ -35,11 +35,15 @@ export type KioskSettings = z.infer<typeof KioskSettingsSchema>;
 
 export const DEFAULT_KIOSK_SETTINGS: KioskSettings = KioskSettingsSchema.parse({});
 
+export const APP_LANGUAGES = ["ja", "en"] as const;
+export type AppLanguage = (typeof APP_LANGUAGES)[number];
+
 export const SetupSchema = z.object({
   householdName: z.string().min(1).max(80),
   locationName: z.string().min(1).max(80).default("東京都"),
   lat: z.number().min(-90).max(90).default(35.6895),
   lon: z.number().min(-180).max(180).default(139.6917),
+  language: z.enum(APP_LANGUAGES).default("ja"),
   adminName: z.string().min(1).max(60),
   adminEmail: z.string().email(),
   adminPassword: z.string().min(8).max(128),
@@ -119,6 +123,7 @@ export const UpdateHouseholdSchema = z.object({
   lat: z.number().min(-90).max(90).optional(),
   lon: z.number().min(-180).max(180).optional(),
   timezone: z.string().min(1).max(60).refine(isValidTimeZone, "有効な IANA タイムゾーン（例: Asia/Tokyo）を指定してください").optional(),
+  language: z.enum(APP_LANGUAGES).optional(),
 });
 
 export const CreateCheckinSchema = z.object({

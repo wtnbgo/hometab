@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, MicOff, Phone, PhoneOff, Video, VideoOff } from "lucide-react";
 import type { CallSessionInfo, RealtimeEvent } from "@shared/types";
 import { apiFetch } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 
 export type CallDirection = "outgoing" | "incoming";
 
@@ -70,6 +71,7 @@ export function VideoCallModal({
   signalHandlerRef,
   onClose,
 }: VideoCallModalProps) {
+  const { tx } = useI18n();
   const [phase, setPhase] = useState<"ringing" | "connecting" | "connected">("ringing");
   const [muted, setMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
@@ -172,7 +174,7 @@ export function VideoCallModal({
           setPhase("connected");
         } else if (pc.connectionState === "failed") {
           // M-2: 接続失敗時に自動で画面を閉じてクリーンアップ
-          void handleHangup("ended", "通話接続に失敗しました");
+          void handleHangup("ended", tx("通話接続に失敗しました", "Call connection failed"));
         } else if (pc.connectionState === "closed") {
           cleanupMedia();
         }
@@ -188,7 +190,7 @@ export function VideoCallModal({
       pcInitPromiseRef.current = null;
       throw err;
     }
-  }, [activeCall, cleanupMedia, handleHangup, peerTarget, sendRealtime]);
+  }, [activeCall, cleanupMedia, handleHangup, peerTarget, sendRealtime, tx]);
 
   const startOffer = useCallback(async () => {
     if (!activeCall || !peerTarget) return;
@@ -206,9 +208,14 @@ export function VideoCallModal({
         signal: { kind: "offer", sdp: offer.sdp ?? "" },
       });
     } catch {
-      setError("カメラ・マイクの起動に失敗しました。権限を確認してください。");
+      setError(
+        tx(
+          "カメラ・マイクの起動に失敗しました。権限を確認してください。",
+          "Failed to start camera or microphone. Please check permissions."
+        )
+      );
     }
-  }, [activeCall, ensurePeerConnection, peerTarget, sendRealtime]);
+  }, [activeCall, ensurePeerConnection, peerTarget, sendRealtime, tx]);
 
   const handleAccept = useCallback(async () => {
     if (!activeCall) return;
@@ -223,9 +230,14 @@ export function VideoCallModal({
       });
     } catch {
       approvedRef.current = false;
-      setError("カメラ・マイクの起動に失敗しました。権限を確認してください。");
+      setError(
+        tx(
+          "カメラ・マイクの起動に失敗しました。権限を確認してください。",
+          "Failed to start camera or microphone. Please check permissions."
+        )
+      );
     }
-  }, [activeCall, ensurePeerConnection, sendRealtime]);
+  }, [activeCall, ensurePeerConnection, sendRealtime, tx]);
 
   // 初期化・自動応答カウントダウン・呼び出しタイムアウト
   useEffect(() => {
@@ -244,7 +256,7 @@ export function VideoCallModal({
 
     if (activeCall.direction === "outgoing") {
       void ensurePeerConnection().catch(() => {
-        setError("カメラ・マイクの使用を許可してください");
+        setError(tx("カメラ・マイクの使用を許可してください", "Please allow camera and microphone access"));
       });
     }
 
@@ -274,14 +286,14 @@ export function VideoCallModal({
     if (!activeCall || phase !== "ringing") return;
     const stopRing = playGentleRingTone();
     const timeoutId = window.setTimeout(() => {
-      void handleHangup("missed", "呼び出しがタイムアウトしました");
+      void handleHangup("missed", tx("呼び出しがタイムアウトしました", "Call timed out"));
     }, RING_TIMEOUT_MS);
 
     return () => {
       stopRing();
       window.clearTimeout(timeoutId);
     };
-  }, [activeCall, phase, handleHangup]);
+  }, [activeCall, phase, handleHangup, tx]);
 
   // M-3: 全 WebRTC シグナルを ref 経由で同期キュー処理（ICE 候補取りこぼしゼロ）
   useEffect(() => {
@@ -303,7 +315,11 @@ export function VideoCallModal({
         event.callId === activeCall.session.callId
       ) {
         cleanupMedia();
-        onClose(event.type === "call:reject" ? "相手が通話に出られませんでした" : "通話が終了しました");
+        onClose(
+          event.type === "call:reject"
+            ? tx("相手が通話に出られませんでした", "The call was declined")
+            : tx("通話が終了しました", "Call ended")
+        );
         return;
       }
 
@@ -359,7 +375,7 @@ export function VideoCallModal({
     return () => {
       signalHandlerRef.current = null;
     };
-  }, [activeCall, cleanupMedia, ensurePeerConnection, onClose, peerTarget, sendRealtime, signalHandlerRef, startOffer]);
+  }, [activeCall, cleanupMedia, ensurePeerConnection, onClose, peerTarget, sendRealtime, signalHandlerRef, startOffer, tx]);
 
   useEffect(() => {
     return () => cleanupMedia();
@@ -397,14 +413,17 @@ export function VideoCallModal({
             <h2 className="mt-6 text-4xl font-extrabold">{peerName}</h2>
             <p className="mt-2 text-xl text-slate-300">
               {phase === "connecting"
-                ? "映像をつないでいます..."
+                ? tx("映像をつないでいます...", "Connecting video...")
                 : activeCall.direction === "incoming"
-                  ? "テレビ電話がかかってきました"
-                  : "呼び出しています..."}
+                  ? tx("テレビ電話がかかってきました", "Incoming video call")
+                  : tx("呼び出しています...", "Calling...")}
             </p>
             {autoCountdown !== null && (
               <p className="mt-3 rounded-full bg-amber-400/20 px-4 py-1.5 text-lg font-bold text-amber-300">
-                見守り通話：{autoCountdown}秒後に自動でつながります
+                {tx(
+                  `見守り通話：${autoCountdown}秒後に自動でつながります`,
+                  `Drop-in call: answering in ${autoCountdown}s`
+                )}
               </p>
             )}
             {error && <p className="mt-4 rounded-xl bg-rose-500/30 px-4 py-2 text-base text-rose-200">{error}</p>}
@@ -429,7 +448,7 @@ export function VideoCallModal({
               className="flex items-center gap-3 rounded-full bg-emerald-500 px-10 py-5 text-2xl font-extrabold text-slate-950 shadow-xl hover:bg-emerald-400 active:scale-95"
             >
               <Phone className="h-8 w-8" />
-              でる
+              {tx("でる", "Answer")}
             </button>
             <button
               type="button"
@@ -437,7 +456,7 @@ export function VideoCallModal({
               className="flex items-center gap-3 rounded-full bg-rose-600 px-10 py-5 text-2xl font-extrabold text-white shadow-xl hover:bg-rose-500 active:scale-95"
             >
               <PhoneOff className="h-8 w-8" />
-              でない
+              {tx("でない", "Decline")}
             </button>
           </>
         ) : (
@@ -448,7 +467,7 @@ export function VideoCallModal({
               className={`flex h-16 w-16 items-center justify-center rounded-full transition ${
                 muted ? "bg-rose-500 text-white" : "bg-slate-800 text-white hover:bg-slate-700"
               }`}
-              aria-label={muted ? "ミュート解除" : "ミュート"}
+              aria-label={muted ? tx("ミュート解除", "Unmute") : tx("ミュート", "Mute")}
             >
               {muted ? <MicOff className="h-7 w-7" /> : <Mic className="h-7 w-7" />}
             </button>
@@ -458,7 +477,7 @@ export function VideoCallModal({
               className={`flex h-16 w-16 items-center justify-center rounded-full transition ${
                 cameraOff ? "bg-rose-500 text-white" : "bg-slate-800 text-white hover:bg-slate-700"
               }`}
-              aria-label={cameraOff ? "カメラON" : "カメラOFF"}
+              aria-label={cameraOff ? tx("カメラON", "Turn camera on") : tx("カメラOFF", "Turn camera off")}
             >
               {cameraOff ? <VideoOff className="h-7 w-7" /> : <Video className="h-7 w-7" />}
             </button>
@@ -468,7 +487,7 @@ export function VideoCallModal({
               className="flex items-center gap-2 rounded-full bg-rose-600 px-8 py-4 text-xl font-extrabold text-white shadow-xl hover:bg-rose-500 active:scale-95"
             >
               <PhoneOff className="h-7 w-7" />
-              通話を切る
+              {tx("通話を切る", "End Call")}
             </button>
           </>
         )}

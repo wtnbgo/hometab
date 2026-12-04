@@ -1,3 +1,4 @@
+import type { AppLanguage } from "@shared/schemas";
 import type { WeatherData } from "@shared/types";
 import { buildWeatherAdvice, describeWeatherCode } from "@shared/weather";
 
@@ -29,9 +30,10 @@ export async function fetchWeather(
   locationName: string,
   lat: number,
   lon: number,
-  timezone = "Asia/Tokyo"
+  timezone = "Asia/Tokyo",
+  lang: AppLanguage = "ja"
 ): Promise<WeatherData | null> {
-  const cacheKey = `${lat.toFixed(3)},${lon.toFixed(3)},${timezone}`;
+  const cacheKey = `${lat.toFixed(3)},${lon.toFixed(3)},${timezone},${lang}`;
   const now = Date.now();
   if (memoryCache && memoryCache.key === cacheKey && memoryCache.expiresAt > now) {
     return { ...memoryCache.data, locationName };
@@ -56,10 +58,10 @@ export async function fetchWeather(
     const raw = (await res.json()) as OpenMeteoResponse;
     if (!raw.current || !raw.daily) return null;
 
-    const currentInfo = describeWeatherCode(raw.current.weather_code);
+    const currentInfo = describeWeatherCode(raw.current.weather_code, lang);
     const daily = raw.daily.time.map((date, i) => {
       const code = raw.daily!.weather_code[i] ?? 3;
-      const info = describeWeatherCode(code);
+      const info = describeWeatherCode(code, lang);
       return {
         date,
         weatherCode: code,
@@ -73,8 +75,10 @@ export async function fetchWeather(
 
     const today = daily[0];
     const advice = today
-      ? buildWeatherAdvice(today.tempMax, today.tempMin, today.precipProbability, today.weatherCode)
-      : "良い一日をお過ごしください";
+      ? buildWeatherAdvice(today.tempMax, today.tempMin, today.precipProbability, today.weatherCode, lang)
+      : lang === "en"
+        ? "Have a wonderful day"
+        : "良い一日をお過ごしください";
 
     const data: WeatherData = {
       locationName,

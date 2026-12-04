@@ -1,4 +1,4 @@
-import type { ApiScope, KioskSettings } from "./schemas";
+import type { ApiScope, AppLanguage, KioskSettings } from "./schemas";
 
 export interface HouseholdInfo {
   id: string;
@@ -7,6 +7,7 @@ export interface HouseholdInfo {
   lat: number;
   lon: number;
   timezone: string;
+  language: AppLanguage;
 }
 
 export interface UserSummary {

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, HelpCircle, Info } from "lucide-react";
+import { useI18n } from "../lib/i18n";
 
 interface HelpBannerProps {
   title: string;
@@ -11,6 +12,7 @@ interface HelpBannerProps {
  * 各設定タブの上部に表示する「この画面でできること」案内＋折りたたみ詳細ヘルプ
  */
 export function HelpBanner({ title, summary, details }: HelpBannerProps) {
+  const { tx } = useI18n();
   const [open, setOpen] = useState(false);
 
   return (
@@ -30,7 +32,7 @@ export function HelpBanner({ title, summary, details }: HelpBannerProps) {
             className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-bold text-sky-700 ring-1 ring-sky-200 hover:bg-sky-100"
           >
             <HelpCircle className="h-3.5 w-3.5" />
-            {open ? "ヘルプを閉じる" : "詳しい見方"}
+            {open ? tx("ヘルプを閉じる", "Hide help") : tx("詳しい見方", "Details")}
             {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
         )}
@@ -52,8 +54,10 @@ interface HelpDetailsProps {
 /**
  * 各設定カードやセクションに添えるクリック開閉式の「？」ヘルプパネル
  */
-export function HelpDetails({ label = "項目の説明", children }: HelpDetailsProps) {
+export function HelpDetails({ label, children }: HelpDetailsProps) {
+  const { tx } = useI18n();
   const [open, setOpen] = useState(false);
+  const resolvedLabel = label ?? tx("項目の説明", "Field guide");
 
   return (
     <div>
@@ -64,7 +68,7 @@ export function HelpDetails({ label = "項目の説明", children }: HelpDetails
         aria-expanded={open}
       >
         <HelpCircle className="h-3.5 w-3.5" />
-        {label}
+        {resolvedLabel}
       </button>
       {open && (
         <div className="mt-2 rounded-xl border border-slate-200 bg-white p-3 text-xs leading-relaxed text-slate-700 shadow-sm">

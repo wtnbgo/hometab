@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Copy, ExternalLink, RefreshCw, Save } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { HelpDetails } from "./HelpTip";
 
 interface IntegrationsApiResponse {
@@ -61,6 +62,7 @@ interface IntegrationsPanelProps {
 }
 
 export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
+  const { tx } = useI18n();
   const [data, setData] = useState<IntegrationsApiResponse | null>(null);
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
 
@@ -83,9 +85,9 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
         body: JSON.stringify({ enabled: target.enabled, config: target.config }),
       });
       await load();
-      onNotify("連携設定を暗号化して保存しました");
+      onNotify(tx("連携設定を暗号化して保存しました", "Integration settings encrypted and saved"));
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "保存に失敗しました");
+      onNotify(err instanceof Error ? err.message : tx("保存に失敗しました", "Failed to save"));
     } finally {
       setBusyProvider(null);
     }
@@ -99,7 +101,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
       });
       onNotify(res.message);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "実行に失敗しました");
+      onNotify(err instanceof Error ? err.message : tx("実行に失敗しました", "Execution failed"));
     } finally {
       setBusyProvider(null);
     }
@@ -110,16 +112,16 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
       const res = await apiFetch<{ url: string }>(`/api/v1/admin/integrations/google/oauth-url?target=${target}`);
       window.location.href = res.url;
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "OAuth 開始に失敗しました");
+      onNotify(err instanceof Error ? err.message : tx("OAuth 開始に失敗しました", "Failed to start OAuth"));
     }
   };
 
   const copy = (text: string) => {
-    navigator.clipboard?.writeText(text).then(() => onNotify("コピーしました"));
+    navigator.clipboard?.writeText(text).then(() => onNotify(tx("コピーしました", "Copied")));
   };
 
   if (!data) {
-    return <p className="text-sm text-slate-500">連携設定を読み込み中...</p>;
+    return <p className="text-sm text-slate-500">{tx("連携設定を読み込み中...", "Loading integrations...")}</p>;
   }
 
   const { google_calendar: gcal, google_drive: gdrive, discord, line, slack } = data.integrations;
@@ -131,23 +133,40 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-lg font-bold text-slate-900">Google カレンダー連携</h3>
-              <HelpDetails label="設定方法・各項目の意味">
+              <h3 className="text-lg font-bold text-slate-900">
+                {tx("Google カレンダー連携", "Google Calendar Integration")}
+              </h3>
+              <HelpDetails label={tx("設定方法・各項目の意味", "Setup & field guide")}>
                 <ul className="list-disc space-y-1 pl-4">
                   <li>
-                    <strong>方式A（非公開 iCal URL）：</strong>Google カレンダーの「設定と共有」→「iCal 形式の非公開アドレス」を貼るだけで、予定を実家タブレットへ自動表示できます（読み取り専用・GCP 設定不要）。
+                    <strong>{tx("方式A（非公開 iCal URL）：", "Option A (Secret iCal URL): ")}</strong>
+                    {tx(
+                      "Google カレンダーの「設定と共有」→「iCal 形式の非公開アドレス」を貼るだけで、予定を実家タブレットへ自動表示できます（読み取り専用・GCP 設定不要）。",
+                      "Paste the Secret address in iCal format from Google Calendar Settings to auto-sync events (read-only, no Google Cloud setup needed)."
+                    )}
                   </li>
                   <li>
-                    <strong>方式B（Google OAuth 2.0）：</strong>HomeTab 側から登録した予定も Google カレンダーへ書き込める双方向同期です。Google Cloud Console で OAuth クライアントを作成し、表示されているリダイレクト URI を登録してから Client ID / Secret を保存 →「Google で認可」を押します。
+                    <strong>{tx("方式B（Google OAuth 2.0）：", "Option B (Google OAuth 2.0): ")}</strong>
+                    {tx(
+                      "HomeTab 側から登録した予定も Google カレンダーへ書き込める双方向同期です。Google Cloud Console で OAuth クライアントを作成し、表示されているリダイレクト URI を登録してから Client ID / Secret を保存 →「Google で認可」を押します。",
+                      "Two-way sync so events created in HomeTab also write to Google Calendar. Create an OAuth client in Google Cloud Console, register the Redirect URI shown below, save Client ID & Secret, then click Authorize."
+                    )}
                   </li>
                   <li>
-                    <strong>Calendar ID：</strong>自分のメインカレンダーなら <code>primary</code>、家族共有カレンダーを使う場合はカレンダー設定画面の「カレンダー ID（<code>...@group.calendar.google.com</code>）」を入力します。
+                    <strong>Calendar ID: </strong>
+                    {tx(
+                      "自分のメインカレンダーなら primary、家族共有カレンダーを使う場合はカレンダー設定画面のカレンダー ID（...@group.calendar.google.com）を入力します。",
+                      "Use primary for your main calendar, or paste a shared family Calendar ID (...group.calendar.google.com)."
+                    )}
                   </li>
                 </ul>
               </HelpDetails>
             </div>
             <p className="text-xs text-slate-500">
-              手軽な「非公開 iCal URL（読取同期）」または「Google OAuth2（双方向同期）」を選択できます（15分ごとに自動同期）。
+              {tx(
+                "手軽な「非公開 iCal URL（読取同期）」または「Google OAuth2（双方向同期）」を選択できます（15分ごとに自動同期）。",
+                "Choose quick read-only iCal URL or two-way Google OAuth 2.0 sync (auto-syncs every 15 min)."
+              )}
             </p>
           </div>
           <label className="flex items-center gap-2 text-sm font-bold">
@@ -162,14 +181,14 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               }
               className="h-5 w-5"
             />
-            有効
+            {tx("有効", "Enabled")}
           </label>
         </div>
 
         <div className="mt-4 space-y-3">
           <div>
             <label className="block text-xs font-bold text-slate-600">
-              方式A（かんたん読取）: 非公開 iCal (.ics) URL
+              {tx("方式A（かんたん読取）: 非公開 iCal (.ics) URL", "Option A (Read-only): Secret iCal (.ics) URL")}
             </label>
             <input
               type="url"
@@ -190,16 +209,18 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
 
           <div className="rounded-xl bg-slate-50 p-4">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-700">方式B（双方向同期）: Google OAuth 2.0</span>
+              <span className="text-xs font-bold text-slate-700">
+                {tx("方式B（双方向同期）: Google OAuth 2.0", "Option B (Two-way sync): Google OAuth 2.0")}
+              </span>
               {gcal.hasOAuthToken && (
                 <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
                   <CheckCircle2 className="h-4 w-4" />
-                  OAuth 接続済み
+                  {tx("OAuth 接続済み", "OAuth Connected")}
                 </span>
               )}
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              リダイレクト URI: <code>{data.oauthCallbackUrl}</code>
+              {tx("リダイレクト URI:", "Redirect URI:")} <code>{data.oauthCallbackUrl}</code>
             </p>
             <div className="mt-2 grid gap-2 sm:grid-cols-3">
               <input
@@ -244,7 +265,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                     },
                   })
                 }
-                placeholder="Calendar ID (例: primary)"
+                placeholder={tx("Calendar ID (例: primary)", "Calendar ID (e.g., primary)")}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
               />
             </div>
@@ -258,7 +279,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700"
             >
               <Save className="h-4 w-4" />
-              保存
+              {tx("保存", "Save")}
             </button>
             <button
               type="button"
@@ -266,7 +287,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
             >
               <ExternalLink className="h-4 w-4" />
-              Google で認可
+              {tx("Google で認可", "Authorize with Google")}
             </button>
             <button
               type="button"
@@ -275,7 +296,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
             >
               <RefreshCw className="h-4 w-4" />
-              今すぐ同期
+              {tx("今すぐ同期", "Sync Now")}
             </button>
           </div>
         </div>
@@ -286,23 +307,40 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-lg font-bold text-slate-900">Google ドライブ共有フォルダ連携（写真）</h3>
-              <HelpDetails label="設定方法・各項目の意味">
+              <h3 className="text-lg font-bold text-slate-900">
+                {tx("Google ドライブ共有フォルダ連携（写真）", "Google Drive Shared Folder (Photos)")}
+              </h3>
+              <HelpDetails label={tx("設定方法・各項目の意味", "Setup & field guide")}>
                 <ul className="list-disc space-y-1 pl-4">
                   <li>
-                    <strong>目的：</strong>家族が Google ドライブの共有フォルダへ写真を入れるだけで、自動的に実家タブレットのスライドショーへ反映します（Google フォト API の自動列挙制限を回避する推奨方式です）。
+                    <strong>{tx("目的：", "Purpose: ")}</strong>
+                    {tx(
+                      "家族が Google ドライブの共有フォルダへ写真を入れるだけで、自動的に実家タブレットのスライドショーへ反映します（Google フォト API の自動列挙制限を回避する推奨方式です）。",
+                      "Drop photos into a shared Google Drive folder and they automatically appear in the home tablet slideshow."
+                    )}
                   </li>
                   <li>
-                    <strong>共有フォルダ ID の調べ方：</strong>Google ドライブで対象フォルダを開いたときの URL <code>https://drive.google.com/drive/folders/<b>ここの文字列</b></code> を貼り付けます。
+                    <strong>{tx("共有フォルダ ID の調べ方：", "Finding Folder ID: ")}</strong>
+                    {tx(
+                      "Google ドライブで対象フォルダを開いたときの URL https://drive.google.com/drive/folders/ここの文字列 を貼り付けます。",
+                      "Open the folder in Google Drive and copy the ID after /drive/folders/ in the URL."
+                    )}
                   </li>
                   <li>
-                    <strong>Client ID / Secret：</strong>Google カレンダーと同じ OAuth クライアントを利用でき、Google Cloud で「Google Drive API」を有効化してから「Google で認可」を押します。
+                    <strong>Client ID / Secret: </strong>
+                    {tx(
+                      "Google カレンダーと同じ OAuth クライアントを利用でき、Google Cloud で「Google Drive API」を有効化してから「Google で認可」を押します。",
+                      "You can reuse the same Google OAuth client; enable Google Drive API in Google Cloud Console, then click Authorize."
+                    )}
                   </li>
                 </ul>
               </HelpDetails>
             </div>
             <p className="text-xs text-slate-500">
-              家族共有フォルダに追加した写真を自動で R2 へキャッシュし、実家スライドショーへ表示します。
+              {tx(
+                "家族共有フォルダに追加した写真を自動で R2 へキャッシュし、実家スライドショーへ表示します。",
+                "Automatically caches photos from a shared Drive folder to R2 for the tablet slideshow."
+              )}
             </p>
           </div>
           <label className="flex items-center gap-2 text-sm font-bold">
@@ -317,7 +355,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               }
               className="h-5 w-5"
             />
-            有効
+            {tx("有効", "Enabled")}
           </label>
         </div>
 
@@ -365,7 +403,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="共有フォルダ ID"
+              placeholder={tx("共有フォルダ ID", "Shared Folder ID")}
               className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
             />
           </div>
@@ -376,7 +414,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white"
             >
               <Save className="h-4 w-4" />
-              保存
+              {tx("保存", "Save")}
             </button>
             <button
               type="button"
@@ -384,7 +422,8 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white"
             >
               <ExternalLink className="h-4 w-4" />
-              Google で認可 {gdrive.hasOAuthToken ? "(接続済)" : ""}
+              {tx("Google で認可", "Authorize with Google")}{" "}
+              {gdrive.hasOAuthToken ? tx("(接続済)", "(Connected)") : ""}
             </button>
             <button
               type="button"
@@ -392,7 +431,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700"
             >
               <RefreshCw className="h-4 w-4" />
-              今すぐ写真を同期
+              {tx("今すぐ写真を同期", "Sync Photos Now")}
             </button>
           </div>
         </div>
@@ -404,14 +443,22 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
         <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <h3 className="font-bold text-slate-900">Discord 連携</h3>
+              <h3 className="font-bold text-slate-900">{tx("Discord 連携", "Discord")}</h3>
               <HelpDetails label="?">
                 <ul className="list-disc space-y-1 pl-4">
                   <li>
-                    <strong>Webhook URL：</strong>チャンネル設定 → 連携サービス → ウェブフックで発行した URL。実家からの着信・おはよう確認・見守りアラートを投稿します。
+                    <strong>Webhook URL: </strong>
+                    {tx(
+                      "チャンネル設定 → 連携サービス → ウェブフックで発行した URL。実家からの着信・おはよう確認・見守りアラートを投稿します。",
+                      "Channel Settings -> Integrations -> Webhooks URL. Receives incoming call, check-in, and safety alerts."
+                    )}
                   </li>
                   <li>
-                    <strong>受信用トークン：</strong>Bot や自動化ツールから受信 URL へ伝言を送る際に <code>X-HomeTab-Token</code> ヘッダへ付ける合言葉（任意・ランダム文字列推奨）。
+                    <strong>{tx("受信用トークン：", "Inbound Token: ")}</strong>
+                    {tx(
+                      "Bot や自動化ツールから受信 URL へ伝言を送る際に X-HomeTab-Token ヘッダへ付ける合言葉（任意・ランダム文字列推奨）。",
+                      "Secret value sent in X-HomeTab-Token header when posting messages from bots/automations."
+                    )}
                   </li>
                 </ul>
               </HelpDetails>
@@ -441,7 +488,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="Discord Webhook URL（通知の送信先）"
+              placeholder={tx("Discord Webhook URL（通知の送信先）", "Discord Webhook URL (for alerts)")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
             <input
@@ -456,7 +503,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="受信用トークン（X-HomeTab-Token ヘッダ用・任意）"
+              placeholder={tx("受信用トークン（X-HomeTab-Token ヘッダ用・任意）", "Inbound Token (X-HomeTab-Token header)")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
             <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
@@ -476,14 +523,14 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   })
                 }
               />
-              通知に伝言本文を含める（既定OFF）
+              {tx("通知に伝言本文を含める（既定OFF）", "Include message body in alerts (default OFF)")}
             </label>
             <button
               type="button"
               onClick={() => copy(data.webhooks.discord)}
               className="flex w-full items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600"
             >
-              <span className="truncate">受信URL: {data.webhooks.discord}</span>
+              <span className="truncate">{tx("受信URL:", "Inbound URL:")} {data.webhooks.discord}</span>
               <Copy className="ml-1 h-3.5 w-3.5 shrink-0" />
             </button>
             <div className="flex gap-2 pt-1">
@@ -492,14 +539,14 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                 onClick={() => void save("discord")}
                 className="flex-1 rounded-lg bg-teal-600 py-2 font-bold text-white"
               >
-                保存
+                {tx("保存", "Save")}
               </button>
               <button
                 type="button"
                 onClick={() => void syncOrTest("discord")}
                 className="rounded-lg bg-slate-100 px-3 py-2 font-bold text-slate-700"
               >
-                テスト
+                {tx("テスト", "Test")}
               </button>
             </div>
           </div>
@@ -513,13 +560,25 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
               <HelpDetails label="?">
                 <ul className="list-disc space-y-1 pl-4">
                   <li>
-                    <strong>Access Token / Secret：</strong>LINE Developers の Messaging API チャネルから取得します。
+                    <strong>Access Token / Secret: </strong>
+                    {tx(
+                      "LINE Developers の Messaging API チャネルから取得します。",
+                      "Obtain from your LINE Developers Messaging API channel."
+                    )}
                   </li>
                   <li>
-                    <strong>通知先 Group / User ID：</strong>着信・おはよう確認・見守りアラートを Push 送信する相手 ID。
+                    <strong>{tx("通知先 Group / User ID：", "Target Group / User ID: ")}</strong>
+                    {tx(
+                      "着信・おはよう確認・見守りアラートを Push 送信する相手 ID。",
+                      "Destination group or user ID for push alerts."
+                    )}
                   </li>
                   <li>
-                    <strong>受信許可する送信元 ID：</strong>第三者からの誤送信を防ぐため、ここで許可した ID（空欄時は通知先 ID のみ）からのテキスト・音声メッセージだけを実家伝言へ取り込みます。
+                    <strong>{tx("受信許可する送信元 ID：", "Allowed Source IDs: ")}</strong>
+                    {tx(
+                      "第三者からの誤送信を防ぐため、ここで許可した ID（空欄時は通知先 ID のみ）からのテキスト・音声メッセージだけを実家伝言へ取り込みます。",
+                      "Only messages from these IDs (or Target ID when blank) are accepted into the tablet."
+                    )}
                   </li>
                 </ul>
               </HelpDetails>
@@ -579,7 +638,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="通知先 Group ID / User ID"
+              placeholder={tx("通知先 Group ID / User ID", "Target Group ID / User ID")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
             <input
@@ -594,7 +653,10 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="受信許可する送信元ID (カンマ区切り・空欄は通知先IDのみ)"
+              placeholder={tx(
+                "受信許可する送信元ID (カンマ区切り・空欄は通知先IDのみ)",
+                "Allowed source IDs (comma-separated; blank = Target ID only)"
+              )}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
             <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
@@ -611,7 +673,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   })
                 }
               />
-              通知に伝言本文を含める（既定OFF）
+              {tx("通知に伝言本文を含める（既定OFF）", "Include message body in alerts (default OFF)")}
             </label>
             <button
               type="button"
@@ -627,14 +689,14 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                 onClick={() => void save("line")}
                 className="flex-1 rounded-lg bg-teal-600 py-2 font-bold text-white"
               >
-                保存
+                {tx("保存", "Save")}
               </button>
               <button
                 type="button"
                 onClick={() => void syncOrTest("line")}
                 className="rounded-lg bg-slate-100 px-3 py-2 font-bold text-slate-700"
               >
-                テスト
+                {tx("テスト", "Test")}
               </button>
             </div>
           </div>
@@ -644,17 +706,29 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
         <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <h3 className="font-bold text-slate-900">Slack 連携</h3>
+              <h3 className="font-bold text-slate-900">{tx("Slack 連携", "Slack")}</h3>
               <HelpDetails label="?">
                 <ul className="list-disc space-y-1 pl-4">
                   <li>
-                    <strong>Incoming Webhook URL：</strong>通知を送るチャンネルの Webhook URL（<code>https://hooks.slack.com/...</code>）。
+                    <strong>Incoming Webhook URL: </strong>
+                    {tx(
+                      "通知を送るチャンネルの Webhook URL（https://hooks.slack.com/...）。",
+                      "Channel Incoming Webhook URL (https://hooks.slack.com/...)."
+                    )}
                   </li>
                   <li>
-                    <strong>Signing Secret：</strong>Slack App の Basic Information にある署名検証シークレット（Events API で投稿を取り込む際に必須）。
+                    <strong>Signing Secret: </strong>
+                    {tx(
+                      "Slack App の Basic Information にある署名検証シークレット（Events API で投稿を取り込む際に必須）。",
+                      "From Slack App Basic Information (required to verify Events API requests)."
+                    )}
                   </li>
                   <li>
-                    <strong>受信許可チャンネル ID：</strong>安全のため、ここに登録したチャンネル（例: <code>C01234567</code>）の投稿のみ実家伝言へ取り込みます（空欄時は受信しません）。
+                    <strong>{tx("受信許可チャンネル ID：", "Allowed Channel IDs: ")}</strong>
+                    {tx(
+                      "安全のため、ここに登録したチャンネル（例: C01234567）の投稿のみ実家伝言へ取り込みます（空欄時は受信しません）。",
+                      "Only posts from listed channel IDs (e.g., C01234567) are imported (blank = disabled)."
+                    )}
                   </li>
                 </ul>
               </HelpDetails>
@@ -699,7 +773,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="Signing Secret (Events API用)"
+              placeholder={tx("Signing Secret (Events API用)", "Signing Secret (for Events API)")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
             <input
@@ -714,7 +788,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="受信許可する Slack チャンネルID (例: C0123456)"
+              placeholder={tx("受信許可する Slack チャンネルID (例: C0123456)", "Allowed Slack Channel IDs (e.g., C0123456)")}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
             <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
@@ -731,7 +805,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   })
                 }
               />
-              通知に伝言本文を含める（既定OFF）
+              {tx("通知に伝言本文を含める（既定OFF）", "Include message body in alerts (default OFF)")}
             </label>
             <button
               type="button"
@@ -747,14 +821,14 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                 onClick={() => void save("slack")}
                 className="flex-1 rounded-lg bg-teal-600 py-2 font-bold text-white"
               >
-                保存
+                {tx("保存", "Save")}
               </button>
               <button
                 type="button"
                 onClick={() => void syncOrTest("slack")}
                 className="rounded-lg bg-slate-100 px-3 py-2 font-bold text-slate-700"
               >
-                テスト
+                {tx("テスト", "Test")}
               </button>
             </div>
           </div>
