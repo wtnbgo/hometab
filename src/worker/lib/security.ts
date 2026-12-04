@@ -291,7 +291,14 @@ export async function fetchSafeExternal(
  * 対象メディアファイル限定の短命署名（HMAC-SHA256）を生成・検証する。
  * URL クエリに無期限の device_token を露出させないための仕組み。
  */
-const PROCESS_EPHEMERAL_KEY = `${crypto.randomUUID()}-${crypto.randomUUID()}`;
+let processEphemeralKey: string | null = null;
+
+function getProcessEphemeralKey(): string {
+  if (!processEphemeralKey) {
+    processEphemeralKey = `${crypto.randomUUID()}-${crypto.randomUUID()}`;
+  }
+  return processEphemeralKey;
+}
 
 export function isLocalRequestUrl(requestUrl: string): boolean {
   try {
@@ -307,7 +314,7 @@ async function hmacSignMedia(secret: string, r2Key: string, exp: number): Promis
   const keyMaterial =
     trimmed.length >= 32 && !trimmed.toUpperCase().startsWith("REPLACE_WITH")
       ? trimmed
-      : PROCESS_EPHEMERAL_KEY;
+      : getProcessEphemeralKey();
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(`media-sig:${keyMaterial}`),
