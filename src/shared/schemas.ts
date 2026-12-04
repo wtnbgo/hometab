@@ -1,0 +1,99 @@
+import { z } from "zod";
+
+export const API_SCOPES = [
+  "dashboard:read",
+  "device:read",
+  "messages:read",
+  "messages:write",
+  "calendar:read",
+  "calendar:write",
+  "photos:read",
+  "photos:write",
+] as const;
+
+export type ApiScope = (typeof API_SCOPES)[number];
+
+export const KioskSettingsSchema = z.object({
+  slideshowEnabled: z.boolean().default(true),
+  slideshowIntervalSec: z.number().int().min(5).max(300).default(15),
+  photoFrameIdleSec: z.number().int().min(0).max(3600).default(180),
+  nightModeEnabled: z.boolean().default(true),
+  nightStartHour: z.number().int().min(0).max(23).default(22),
+  nightEndHour: z.number().int().min(0).max(23).default(6),
+  nightDimOpacity: z.number().min(0.4).max(0.95).default(0.88),
+  morningCheckinEnabled: z.boolean().default(true),
+  morningStartHour: z.number().int().min(0).max(23).default(5),
+  morningEndHour: z.number().int().min(0).max(23).default(12),
+  autoPlayVoiceMessages: z.boolean().default(true),
+  autoReadTextMessages: z.boolean().default(true),
+  quietDuringNight: z.boolean().default(true),
+});
+
+export type KioskSettings = z.infer<typeof KioskSettingsSchema>;
+
+export const DEFAULT_KIOSK_SETTINGS: KioskSettings = KioskSettingsSchema.parse({});
+
+export const SetupSchema = z.object({
+  householdName: z.string().min(1).max(80),
+  locationName: z.string().min(1).max(80).default("東京都"),
+  lat: z.number().min(-90).max(90).default(35.6895),
+  lon: z.number().min(-180).max(180).default(139.6917),
+  adminName: z.string().min(1).max(60),
+  adminEmail: z.string().email(),
+  adminPassword: z.string().min(8).max(128),
+});
+
+export const LoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+
+export const RegisterInviteSchema = z.object({
+  token: z.string().min(6),
+  name: z.string().min(1).max(60),
+  email: z.string().email(),
+  password: z.string().min(8).max(128),
+});
+
+export const CreatePairingCodeSchema = z.object({
+  deviceName: z.string().min(1).max(80).default("実家のタブレット"),
+});
+
+export const ClaimPairingCodeSchema = z.object({
+  code: z.string().regex(/^\d{6}$/, "6桁の数字を入力してください"),
+});
+
+export const CreateTextMessageSchema = z.object({
+  text: z.string().min(1).max(2000),
+  senderName: z.string().min(1).max(60).optional(),
+  source: z.enum(["app", "api", "line", "discord", "slack"]).optional(),
+});
+
+export const CreateCalendarEventSchema = z.object({
+  title: z.string().min(1).max(160),
+  description: z.string().max(2000).optional().nullable(),
+  startAt: z.string().min(10),
+  endAt: z.string().min(10).optional().nullable(),
+  allDay: z.boolean().optional().default(false),
+  color: z.string().max(20).optional().default("#0f766e"),
+});
+
+export const UpdateCalendarEventSchema = CreateCalendarEventSchema.partial();
+
+export const CreateApiKeySchema = z.object({
+  name: z.string().min(1).max(80),
+  scopes: z.array(z.enum(API_SCOPES)).min(1),
+});
+
+export const UpdateHouseholdSchema = z.object({
+  householdName: z.string().min(1).max(80).optional(),
+  locationName: z.string().min(1).max(80).optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lon: z.number().min(-180).max(180).optional(),
+  timezone: z.string().min(1).max(60).optional(),
+});
+
+export const CreateCheckinSchema = z.object({
+  kind: z.enum(["morning", "manual"]).default("morning"),
+  note: z.string().max(200).optional(),
+});

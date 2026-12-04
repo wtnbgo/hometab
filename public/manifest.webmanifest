@@ -1,0 +1,19 @@
+{
+  "name": "HomeTab - 家族の見守りタブレット",
+  "short_name": "HomeTab",
+  "description": "実家と家族をつなぐ見守りタブレット＆連絡アプリ",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#1e3a5f",
+  "orientation": "any",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
