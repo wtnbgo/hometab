@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Copy, ExternalLink, RefreshCw, Save } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { HelpDetails } from "./HelpTip";
 
 interface IntegrationsApiResponse {
   oauthCallbackUrl: string;
@@ -129,7 +130,22 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-lg font-bold text-slate-900">Google カレンダー連携</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900">Google カレンダー連携</h3>
+              <HelpDetails label="設定方法・各項目の意味">
+                <ul className="list-disc space-y-1 pl-4">
+                  <li>
+                    <strong>方式A（非公開 iCal URL）：</strong>Google カレンダーの「設定と共有」→「iCal 形式の非公開アドレス」を貼るだけで、予定を実家タブレットへ自動表示できます（読み取り専用・GCP 設定不要）。
+                  </li>
+                  <li>
+                    <strong>方式B（Google OAuth 2.0）：</strong>HomeTab 側から登録した予定も Google カレンダーへ書き込める双方向同期です。Google Cloud Console で OAuth クライアントを作成し、表示されているリダイレクト URI を登録してから Client ID / Secret を保存 →「Google で認可」を押します。
+                  </li>
+                  <li>
+                    <strong>Calendar ID：</strong>自分のメインカレンダーなら <code>primary</code>、家族共有カレンダーを使う場合はカレンダー設定画面の「カレンダー ID（<code>...@group.calendar.google.com</code>）」を入力します。
+                  </li>
+                </ul>
+              </HelpDetails>
+            </div>
             <p className="text-xs text-slate-500">
               手軽な「非公開 iCal URL（読取同期）」または「Google OAuth2（双方向同期）」を選択できます（15分ごとに自動同期）。
             </p>
@@ -269,7 +285,22 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-lg font-bold text-slate-900">Google ドライブ共有フォルダ連携（写真）</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-lg font-bold text-slate-900">Google ドライブ共有フォルダ連携（写真）</h3>
+              <HelpDetails label="設定方法・各項目の意味">
+                <ul className="list-disc space-y-1 pl-4">
+                  <li>
+                    <strong>目的：</strong>家族が Google ドライブの共有フォルダへ写真を入れるだけで、自動的に実家タブレットのスライドショーへ反映します（Google フォト API の自動列挙制限を回避する推奨方式です）。
+                  </li>
+                  <li>
+                    <strong>共有フォルダ ID の調べ方：</strong>Google ドライブで対象フォルダを開いたときの URL <code>https://drive.google.com/drive/folders/<b>ここの文字列</b></code> を貼り付けます。
+                  </li>
+                  <li>
+                    <strong>Client ID / Secret：</strong>Google カレンダーと同じ OAuth クライアントを利用でき、Google Cloud で「Google Drive API」を有効化してから「Google で認可」を押します。
+                  </li>
+                </ul>
+              </HelpDetails>
+            </div>
             <p className="text-xs text-slate-500">
               家族共有フォルダに追加した写真を自動で R2 へキャッシュし、実家スライドショーへ表示します。
             </p>
@@ -371,8 +402,20 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Discord */}
         <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-slate-900">Discord 連携</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold text-slate-900">Discord 連携</h3>
+              <HelpDetails label="?">
+                <ul className="list-disc space-y-1 pl-4">
+                  <li>
+                    <strong>Webhook URL：</strong>チャンネル設定 → 連携サービス → ウェブフックで発行した URL。実家からの着信・おはよう確認・見守りアラートを投稿します。
+                  </li>
+                  <li>
+                    <strong>受信用トークン：</strong>Bot や自動化ツールから受信 URL へ伝言を送る際に <code>X-HomeTab-Token</code> ヘッダへ付ける合言葉（任意・ランダム文字列推奨）。
+                  </li>
+                </ul>
+              </HelpDetails>
+            </div>
             <input
               type="checkbox"
               checked={discord.enabled}
@@ -398,7 +441,7 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="Discord Webhook URL"
+              placeholder="Discord Webhook URL（通知の送信先）"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
             <input
@@ -413,9 +456,28 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
                   },
                 })
               }
-              placeholder="受信用トークン（任意）"
+              placeholder="受信用トークン（X-HomeTab-Token ヘッダ用・任意）"
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+              <input
+                type="checkbox"
+                checked={discord.config.includeMessageBody}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      discord: {
+                        ...discord,
+                        config: { ...discord.config, includeMessageBody: e.target.checked },
+                      },
+                    },
+                  })
+                }
+              />
+              通知に伝言本文を含める（既定OFF）
+            </label>
             <button
               type="button"
               onClick={() => copy(data.webhooks.discord)}
@@ -445,8 +507,23 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
 
         {/* LINE */}
         <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-slate-900">LINE Messaging API</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold text-slate-900">LINE Messaging API</h3>
+              <HelpDetails label="?">
+                <ul className="list-disc space-y-1 pl-4">
+                  <li>
+                    <strong>Access Token / Secret：</strong>LINE Developers の Messaging API チャネルから取得します。
+                  </li>
+                  <li>
+                    <strong>通知先 Group / User ID：</strong>着信・おはよう確認・見守りアラートを Push 送信する相手 ID。
+                  </li>
+                  <li>
+                    <strong>受信許可する送信元 ID：</strong>第三者からの誤送信を防ぐため、ここで許可した ID（空欄時は通知先 ID のみ）からのテキスト・音声メッセージだけを実家伝言へ取り込みます。
+                  </li>
+                </ul>
+              </HelpDetails>
+            </div>
             <input
               type="checkbox"
               checked={line.enabled}
@@ -565,8 +642,23 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
 
         {/* Slack */}
         <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-slate-900">Slack 連携</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold text-slate-900">Slack 連携</h3>
+              <HelpDetails label="?">
+                <ul className="list-disc space-y-1 pl-4">
+                  <li>
+                    <strong>Incoming Webhook URL：</strong>通知を送るチャンネルの Webhook URL（<code>https://hooks.slack.com/...</code>）。
+                  </li>
+                  <li>
+                    <strong>Signing Secret：</strong>Slack App の Basic Information にある署名検証シークレット（Events API で投稿を取り込む際に必須）。
+                  </li>
+                  <li>
+                    <strong>受信許可チャンネル ID：</strong>安全のため、ここに登録したチャンネル（例: <code>C01234567</code>）の投稿のみ実家伝言へ取り込みます（空欄時は受信しません）。
+                  </li>
+                </ul>
+              </HelpDetails>
+            </div>
             <input
               type="checkbox"
               checked={slack.enabled}

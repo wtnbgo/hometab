@@ -18,8 +18,20 @@ import { JAPAN_CITY_PRESETS } from "@shared/weather";
 import type { ApiKeySummary, DeviceSummary, HouseholdInfo, UserSummary } from "@shared/types";
 import { apiFetch } from "../lib/api";
 import { IntegrationsPanel } from "../components/IntegrationsPanel";
+import { HelpBanner, HelpDetails } from "../components/HelpTip";
 
 type AdminTab = "devices" | "members" | "apikeys" | "integrations";
+
+const API_SCOPE_DESCRIPTIONS: Record<ApiScope, string> = {
+  "dashboard:read": "天気・予定・伝言・写真・端末状態をまとめて読み取る",
+  "device:read": "実家タブレットのオンライン状態・本日のおはよう確認時刻を取得",
+  "messages:read": "伝言一覧と音声ファイルを読み取る",
+  "messages:write": "テキスト・音声伝言を登録・削除する（送信者名に【外部】を自動付与）",
+  "calendar:read": "共通カレンダーの予定一覧を読み取る",
+  "calendar:write": "共通カレンダーへ予定を登録・更新・削除する（Google連携時は双方向反映）",
+  "photos:read": "スライドショー対象の写真一覧と画像データを読み取る",
+  "photos:write": "スライドショーへ写真をアップロード・削除する",
+};
 
 export function AdminPage() {
   const navigate = useNavigate();
@@ -240,8 +252,31 @@ export function AdminPage() {
         {/* 1. 端末・見守り設定 */}
         {tab === "devices" && (
           <div className="space-y-6">
+            <HelpBanner
+              title="この画面でできること：実家タブレットの登録と、毎日の見守り動作の調整"
+              summary="実家に置くタブレットをペアリングし、夜間減光・朝のおはようボタン・伝言の自動読み上げ・自動応答などの動作を遠隔から変更できます。変更は保存と同時にタブレットへ即時反映されます。"
+              details={
+                <ul className="list-disc space-y-1 pl-5">
+                  <li>
+                    <strong>ペアリング手順：</strong>下で「6桁コードを発行」し、実家タブレットで <code>/kiosk</code> を開いて入力します。一度登録すれば電源を入れ直しても自動でログイン状態を維持します。
+                  </li>
+                  <li>
+                    <strong>自動見守りアラート：</strong>15分ごとの定期チェックで「朝のおはよう確認期限を過ぎても未押下」「30分以上オフライン」を検知すると、家族スマホや連携チャットへ1日1回通知します。
+                  </li>
+                  <li>
+                    <strong>端末を「解除」すると：</strong>そのタブレットの接続が即時切断され、再ペアリング画面に戻ります（機種変更や撤去時に利用します）。
+                  </li>
+                </ul>
+              }
+            />
+
             <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-              <h2 className="text-lg font-bold text-slate-900">新しい実家タブレットをペアリング</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-bold text-slate-900">新しい実家タブレットをペアリング</h2>
+                <HelpDetails label="ペアリングとは？">
+                  実家タブレットでパスワード入力をしなくて済むように、一時的な6桁番号で端末専用の認証キーを発行する仕組みです。コードは<strong>10分間・1回限り</strong>有効です。
+                </HelpDetails>
+              </div>
               <p className="mt-1 text-sm text-slate-500">
                 発行した6桁コードを実家タブレットの <code>/kiosk</code> 画面で入力すると自動で常時接続されます。
               </p>
@@ -265,7 +300,7 @@ export function AdminPage() {
 
               {issuedCode && (
                 <div className="mt-4 rounded-2xl border-2 border-amber-300 bg-amber-50 p-5 text-center">
-                  <p className="text-xs font-bold text-amber-800">タブレットに入力する6桁ペアリングコード（15分間有効）</p>
+                  <p className="text-xs font-bold text-amber-800">タブレットに入力する6桁ペアリングコード（10分間・1回限り有効）</p>
                   <div className="mt-2 text-5xl font-extrabold tracking-[0.35em] text-slate-900">
                     {issuedCode.code}
                   </div>
@@ -297,45 +332,64 @@ export function AdminPage() {
                 <div className="mt-4 grid gap-4 md:grid-cols-2">
                   {/* 伝言の自動再生・自動読み上げ */}
                   <div className="space-y-3 rounded-xl bg-slate-50 p-4">
-                    <h4 className="font-bold text-slate-800">伝言の自動再生・自動読み上げ</h4>
-                    <label className="flex items-center justify-between text-sm">
-                      <span>新着の音声伝言を自動再生</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-800">伝言の自動再生・自動読み上げ</h4>
+                      <HelpDetails>
+                        新しい伝言が届いた瞬間に、実家タブレット側でボタンを押さなくても音声を流す機能です。ブラウザ仕様上、タブレット起動後に画面上部の案内バーを1回タップ（または Fully Kiosk で自動再生許可）しておくと動作します。
+                      </HelpDetails>
+                    </div>
+                    <label className="flex items-center justify-between gap-2 text-sm">
+                      <div>
+                        <div>新着の音声伝言を自動再生</div>
+                        <p className="text-[11px] text-slate-500">家族が録音した声を到着後すぐ再生します</p>
+                      </div>
                       <input
                         type="checkbox"
                         checked={dev.settings.autoPlayVoiceMessages}
                         onChange={(e) =>
                           void handleUpdateDeviceSettings(dev.id, { autoPlayVoiceMessages: e.target.checked })
                         }
-                        className="h-5 w-5"
+                        className="h-5 w-5 shrink-0"
                       />
                     </label>
-                    <label className="flex items-center justify-between text-sm">
-                      <span>新着のテキスト伝言を音声読み上げ</span>
+                    <label className="flex items-center justify-between gap-2 text-sm">
+                      <div>
+                        <div>新着のテキスト伝言を音声読み上げ</div>
+                        <p className="text-[11px] text-slate-500">文字の伝言を日本語の合成音声で読み上げます</p>
+                      </div>
                       <input
                         type="checkbox"
                         checked={dev.settings.autoReadTextMessages}
                         onChange={(e) =>
                           void handleUpdateDeviceSettings(dev.id, { autoReadTextMessages: e.target.checked })
                         }
-                        className="h-5 w-5"
+                        className="h-5 w-5 shrink-0"
                       />
                     </label>
-                    <label className="flex items-center justify-between text-sm">
-                      <span>夜間おやすみ時間帯は自動再生を控える</span>
+                    <label className="flex items-center justify-between gap-2 text-sm">
+                      <div>
+                        <div>夜間おやすみ時間帯は自動再生を控える</div>
+                        <p className="text-[11px] text-slate-500">睡眠を妨げないよう夜間は画面表示のみにします</p>
+                      </div>
                       <input
                         type="checkbox"
                         checked={dev.settings.quietDuringNight}
                         onChange={(e) =>
                           void handleUpdateDeviceSettings(dev.id, { quietDuringNight: e.target.checked })
                         }
-                        className="h-5 w-5"
+                        className="h-5 w-5 shrink-0"
                       />
                     </label>
                   </div>
 
                   {/* 夜間おやすみ減光 */}
                   <div className="space-y-3 rounded-xl bg-slate-50 p-4">
-                    <h4 className="font-bold text-slate-800">夜間おやすみ減光（ナイトモード）</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-800">夜間おやすみ減光（ナイトモード）</h4>
+                      <HelpDetails>
+                        就寝中に画面が眩しくならないよう、指定時間帯は暗い画面＋淡い時計表示へ自動切替します。画面をタップすれば3分間だけ元の明るさに戻ります。日をまたぐ設定（例: 22時〜6時）にも対応しています。
+                      </HelpDetails>
+                    </div>
                     <label className="flex items-center justify-between text-sm">
                       <span>夜間減光を有効にする</span>
                       <input
@@ -372,11 +426,19 @@ export function AdminPage() {
                       />
                       <span>時</span>
                     </div>
+                    <p className="text-[11px] text-slate-500">
+                      例：22時〜6時（夜10時から翌朝6時まで暗い画面になります）
+                    </p>
                   </div>
 
                   {/* 朝のおはようボタン */}
                   <div className="space-y-3 rounded-xl bg-slate-50 p-4">
-                    <h4 className="font-bold text-slate-800">朝のおはようボタン（安否確認）</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-800">朝のおはようボタン（安否確認）</h4>
+                      <HelpDetails>
+                        指定時間帯に大きな「おはよう！（今日も元気だよ）」ボタンを表示します。押されると家族アプリやチャットへ通知され、終了時刻を過ぎても押されなかった場合は自動で未確認アラートが届きます。
+                      </HelpDetails>
+                    </div>
                     <label className="flex items-center justify-between text-sm">
                       <span>おはようボタンを表示する</span>
                       <input
@@ -413,13 +475,24 @@ export function AdminPage() {
                       />
                       <span>時</span>
                     </div>
+                    <p className="text-[11px] text-slate-500">
+                      終了時刻を過ぎても未確認の場合、家族へ自動アラートを送信します
+                    </p>
                   </div>
 
                   {/* 写真スライドショー */}
                   <div className="space-y-3 rounded-xl bg-slate-50 p-4">
-                    <h4 className="font-bold text-slate-800">写真スライドショー & フォトフレーム</h4>
-                    <div className="flex items-center justify-between text-sm">
-                      <span>写真切替間隔（秒）</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-800">写真スライドショー & フォトフレーム</h4>
+                      <HelpDetails>
+                        家族スマホや Google ドライブから追加された写真を順番に表示します。一定時間タブレットを触らないと全面フォトフレーム表示へ切り替わり、画面タップまたは新着伝言の到着で元のダッシュボードへ戻ります。
+                      </HelpDetails>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <div>
+                        <div>写真切替間隔（秒）</div>
+                        <p className="text-[11px] text-slate-500">5〜300秒で次の写真へ切り替わります</p>
+                      </div>
                       <input
                         type="number"
                         min={5}
@@ -433,8 +506,11 @@ export function AdminPage() {
                         className="w-20 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center"
                       />
                     </div>
-                    <div className="flex items-center justify-between text-sm">
-                      <span>無操作で全面フォトフレーム化（秒・0で無効）</span>
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <div>
+                        <div>無操作で全面フォトフレーム化（秒）</div>
+                        <p className="text-[11px] text-slate-500">0 にすると常にダッシュボード表示を維持します</p>
+                      </div>
                       <input
                         type="number"
                         min={0}
@@ -452,7 +528,22 @@ export function AdminPage() {
 
                   {/* M-11: ビデオ通話の自動応答プライバシー制御 */}
                   <div className="space-y-3 rounded-xl bg-amber-50/70 p-4 md:col-span-2">
-                    <h4 className="font-bold text-slate-800">見守り自動応答のプライバシー制御</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-800">見守り自動応答のプライバシー制御</h4>
+                      <HelpDetails label="自動応答の条件">
+                        <p>
+                          実家側で「でる」ボタンを押さなくても3秒カウントダウン後に自動でテレビ電話がつながる見守り機能です。プライバシー保護のため、以下の<strong>3条件すべて</strong>が揃ったときだけ発動します：
+                        </p>
+                        <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+                          <li>「家族メンバー」タブで発信者の「自動応答許可」が ON</li>
+                          <li>このタブレットの「自動応答を許可する」が ON（既定 OFF）</li>
+                          <li>夜間禁止が ON の場合はおやすみ時間帯外であること</li>
+                        </ol>
+                        <p className="mt-1">
+                          ※実家タブレット本体の画面下部にも「自動応答ON / OFF」ボタンがあり、ご本人がいつでも即停止できます。
+                        </p>
+                      </HelpDetails>
+                    </div>
                     <label className="flex items-center justify-between text-sm">
                       <span>このタブレットで自動応答を許可する（既定OFF・実家タブレット側からも一時停止可能）</span>
                       <input
@@ -487,8 +578,29 @@ export function AdminPage() {
         {/* 2. 家族メンバー */}
         {tab === "members" && (
           <div className="space-y-6">
+            <HelpBanner
+              title="この画面でできること：家族の招待と、ビデオ通話できる相手の管理"
+              summary="実家タブレットとやり取りできる家族メンバーを招待し、誰がテレビ電話や見守り自動応答を使えるかを個別に制御します。ここに登録されていない第三者は一切アクセス・通話できません。"
+              details={
+                <ul className="list-disc space-y-1 pl-5">
+                  <li>
+                    <strong>招待リンク：</strong>7日間・1回限り有効です。メールアドレスを指定するとそのアドレス専用になり、空欄にするとリンクを受け取った家族が好きなアドレスで登録できます。
+                  </li>
+                  <li>
+                    <strong>通話許可：</strong>ON のメンバーだけが実家タブレットの画面下部「テレビ電話」ボタンに表示され、双方向のビデオ通話が可能です。
+                  </li>
+                  <li>
+                    <strong>自動応答許可：</strong>ON にしたメンバーからの発信のみ、実家タブレット側も許可している場合に自動応答（3秒カウントダウン後に接続）が有効になります。
+                  </li>
+                </ul>
+              }
+            />
+
             <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
               <h2 className="text-lg font-bold text-slate-900">家族メンバーを招待</h2>
+              <p className="mt-1 text-xs text-slate-500">
+                発行したリンクを LINE やメールで家族へ送ると、各自のスマホからアカウント作成できます（7日間・1回限り有効）。
+              </p>
               <form onSubmit={handleCreateInvite} className="mt-3 flex flex-wrap gap-3">
                 <input
                   type="email"
@@ -520,7 +632,13 @@ export function AdminPage() {
             </section>
 
             <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-              <h2 className="mb-4 text-lg font-bold text-slate-900">登録済みメンバー（ビデオ通話許可リスト）</h2>
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg font-bold text-slate-900">登録済みメンバー（ビデオ通話許可リスト）</h2>
+                <HelpDetails label="権限の違い">
+                  <strong>通話許可</strong>＝双方向ビデオ通話の発着信を許可。
+                  <strong>自動応答許可</strong>＝端末側の自動応答も ON のとき、実家側がボタンを押さずに接続することを許可（信頼できる主要家族のみ推奨）。
+                </HelpDetails>
+              </div>
               <div className="space-y-3">
                 {users.map((u) => (
                   <div
@@ -566,23 +684,53 @@ export function AdminPage() {
         {/* 3. API & エージェント連携 */}
         {tab === "apikeys" && (
           <div className="space-y-6">
+            <HelpBanner
+              title="この画面でできること：外部アプリや AI エージェントからの自動連携"
+              summary="服薬リマインドやゴミ出し案内を自動送信する AI エージェント、スマートホーム（Home Assistant 等）、自作スクリプトから HomeTab の REST API を安全に呼び出すための専用キーを発行します。"
+              details={
+                <ul className="list-disc space-y-1 pl-5">
+                  <li>
+                    <strong>最小権限の原則：</strong>用途に必要なスコープだけを選んでキーを発行してください（管理画面やビデオ通話の操作は API キーからは行えません）。
+                  </li>
+                  <li>
+                    <strong>なりすまし防止：</strong>API キー経由で送られた伝言には、送信者名の先頭に <code>【外部】</code> が自動で付きます。
+                  </li>
+                  <li>
+                    <strong>漏洩時：</strong>一覧の「失効する」を押すと即座にそのキーは無効になります。
+                  </li>
+                </ul>
+              }
+            />
+
             <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-lg font-bold text-slate-900">外部アプリ・AIエージェント用 API キー発行</h2>
                   <p className="mt-1 text-sm text-slate-500">
                     任意のアプリや AI エージェントから伝言・予定・写真・安否状態へアクセスできます。
                   </p>
                 </div>
-                <a
-                  href="/api/docs"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  OpenAPI 仕様書
-                </a>
+                <div className="flex items-center gap-2">
+                  <HelpDetails label="各スコープの意味">
+                    <ul className="space-y-1">
+                      {API_SCOPES.map((s) => (
+                        <li key={s}>
+                          <code className="rounded bg-slate-100 px-1.5 py-0.5 font-bold text-slate-800">{s}</code>：
+                          {API_SCOPE_DESCRIPTIONS[s]}
+                        </li>
+                      ))}
+                    </ul>
+                  </HelpDetails>
+                  <a
+                    href="/api/docs"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    OpenAPI 仕様書
+                  </a>
+                </div>
               </div>
 
               <form onSubmit={handleCreateApiKey} className="mt-4 space-y-4">
@@ -600,6 +748,7 @@ export function AdminPage() {
                     return (
                       <label
                         key={scope}
+                        title={API_SCOPE_DESCRIPTIONS[scope]}
                         className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold ${
                           checked
                             ? "bg-teal-600 text-white"
@@ -698,21 +847,47 @@ export function AdminPage() {
         {/* 4. 家庭・地域設定 & 外部サービス連携 */}
         {tab === "integrations" && (
           <div className="space-y-6">
+            <HelpBanner
+              title="この画面でできること：天気予報の地域設定と、普段使っている外部サービスとの連携"
+              summary="実家の所在地（天気予報）と、Google カレンダー・Google ドライブ・Discord・LINE・Slack の連携を設定します。すべての連携は任意で、必要なものだけ ON にできます。"
+              details={
+                <ul className="list-disc space-y-1 pl-5">
+                  <li>
+                    <strong>認証情報の保護：</strong>入力したシークレットや Webhook URL は AES-256-GCM で暗号化して保存され、再表示時はマスク（<code>••••••</code>）されます。
+                  </li>
+                  <li>
+                    <strong>自動同期：</strong>Google カレンダーと Google ドライブは 15 分ごとに自動同期されます（「今すぐ同期」で即時反映も可能）。
+                  </li>
+                  <li>
+                    <strong>プライバシー：</strong>チャット通知は既定で「到着のお知らせのみ」を送り、伝言本文は送信しません（必要な場合のみ各カードのチェックを ON にしてください）。
+                  </li>
+                </ul>
+              }
+            />
+
             {household && (
               <form
                 onSubmit={handleSaveHousehold}
                 className="space-y-4 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200"
               >
-                <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
-                  <MapPin className="h-5 w-5 text-teal-600" />
-                  家庭名・天気予報の地域設定
-                </h2>
-                <input
-                  type="text"
-                  value={household.householdName}
-                  onChange={(e) => setHousehold({ ...household, householdName: e.target.value })}
-                  className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
-                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900">
+                    <MapPin className="h-5 w-5 text-teal-600" />
+                    家庭名・天気予報の地域設定
+                  </h2>
+                  <HelpDetails label="地域・緯度経度の意味">
+                    実家タブレットの上部に表示する天気予報（Open-Meteo、無料・APIキー不要）の取得に使います。近い主要都市を選ぶか、Google マップ等で調べた実家の緯度・経度を入力してください。
+                  </HelpDetails>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">家庭・タブレットの表示名</label>
+                  <input
+                    type="text"
+                    value={household.householdName}
+                    onChange={(e) => setHousehold({ ...household, householdName: e.target.value })}
+                    className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm"
+                  />
+                </div>
                 <div className="flex flex-wrap gap-1.5">
                   {JAPAN_CITY_PRESETS.map((city) => (
                     <button
@@ -728,26 +903,35 @@ export function AdminPage() {
                   ))}
                 </div>
                 <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    value={household.locationName}
-                    onChange={(e) => setHousehold({ ...household, locationName: e.target.value })}
-                    className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={household.lat}
-                    onChange={(e) => setHousehold({ ...household, lat: Number(e.target.value) })}
-                    className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                  <input
-                    type="number"
-                    step="0.0001"
-                    value={household.lon}
-                    onChange={(e) => setHousehold({ ...household, lon: Number(e.target.value) })}
-                    className="rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">地域名（表示用）</label>
+                    <input
+                      type="text"
+                      value={household.locationName}
+                      onChange={(e) => setHousehold({ ...household, locationName: e.target.value })}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">緯度（Latitude）</label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      value={household.lat}
+                      onChange={(e) => setHousehold({ ...household, lat: Number(e.target.value) })}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-500">経度（Longitude）</label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      value={household.lon}
+                      onChange={(e) => setHousehold({ ...household, lon: Number(e.target.value) })}
+                      className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
                 </div>
                 <button
                   type="submit"

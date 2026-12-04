@@ -66,6 +66,7 @@ export function SetupPage() {
         <form onSubmit={handleSubmit} className="mt-6 space-y-5">
           <div>
             <label className="block text-sm font-semibold text-slate-700">家庭・タブレットの表示名</label>
+            <p className="mt-0.5 text-xs text-slate-500">実家タブレット上部や管理画面に表示される名前です（あとから変更可能）。</p>
             <input
               type="text"
               required
@@ -80,6 +81,9 @@ export function SetupPage() {
               <MapPin className="h-4 w-4 text-teal-600" />
               実家の地域（天気予報の取得に使用）
             </div>
+            <p className="mt-1 text-xs text-slate-500">
+              主要都市を選ぶと緯度・経度が自動入力されます。より正確な地域の天気を出したい場合は実家の緯度・経度へ調整してください。
+            </p>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {JAPAN_CITY_PRESETS.map((city) => (
                 <button
@@ -135,6 +139,9 @@ export function SetupPage() {
               <ShieldCheck className="h-4 w-4 text-teal-600" />
               管理者アカウント（家族代表）
             </div>
+            <p className="text-xs text-slate-500">
+              実家タブレットのペアリング・家族招待・見守り設定を行う最初の管理者を作成します。お名前は実家タブレットの伝言やテレビ電話ボタンにも表示されます。
+            </p>
             <input
               type="text"
               required
@@ -168,6 +175,9 @@ export function SetupPage() {
                 <KeyRound className="h-4 w-4" />
                 初期セットアップトークン（SETUP_TOKEN）
               </div>
+              <p className="mt-1 text-xs text-amber-900/80">
+                公開直後に第三者が管理者を作成できないようにするための保護トークンです。デプロイ時に設定した <code>SETUP_TOKEN</code> を入力してください。
+              </p>
               <input
                 type="password"
                 required
