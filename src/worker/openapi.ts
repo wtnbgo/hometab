@@ -41,6 +41,20 @@ export function buildOpenApiSpec(origin: string) {
           responses: { "200": { description: "端末リスト" } },
         },
       },
+      "/api/v1/devices/checkin": {
+        post: {
+          summary: "実家タブレットから「おはよう！」安否チェックインを登録（Device認証）",
+          tags: ["Devices"],
+          responses: { "201": { description: "チェックイン登録完了" } },
+        },
+      },
+      "/api/v1/auth/ws-ticket": {
+        post: {
+          summary: "WebSocket (/ws) 接続用の短命ワンタイムチケットを発行（30秒有効）",
+          tags: ["Auth"],
+          responses: { "200": { description: "ワンタイムチケット" } },
+        },
+      },
       "/api/v1/messages": {
         get: {
           summary: "伝言メッセージ一覧取得",
@@ -168,6 +182,13 @@ export function buildOpenApiSpec(origin: string) {
             },
           },
           responses: { "201": { description: "通話セッション開始" } },
+        },
+      },
+      "/api/v1/calls/pending": {
+        get: {
+          summary: "自分宛ての呼び出し中着信（3分以内）を取得",
+          tags: ["Calls"],
+          responses: { "200": { description: "未応答の着信セッション（なければ null）" } },
         },
       },
       "/api/v1/webhooks/line": {

@@ -1,11 +1,14 @@
 # 自前サーバ設置ガイド（Cloudflare 無料枠）
 
-HomeTab は **1つの Cloudflare Workers プロジェクト** にバックエンド API・Durable Objects・フロントエンド PWA がすべて含まれています。個人・家族利用ならすべて無料枠内で運用できます。
+HomeTab は **1つの Cloudflare Workers プロジェクト** にバックエンド API・SQLite-backed Durable Objects・フロントエンド PWA がすべて含まれています。個人・家族利用ならすべて無料枠内で運用できます。
 
 ## 1. 前提準備
 
 * Node.js 20+
-* 無料の Cloudflare アカウント（R2 および Realtime TURN を利用する場合はカード登録が必要ですが、無料枠内なら請求 \$0 です）
+* 無料の Cloudflare アカウント
+  * R2 および Realtime TURN を有効化するにはクレジットカード登録が必要ですが、無料枠内（R2 10GB / Realtime TURN 月 1TB）なら請求は \$0 です。
+
+---
 
 ## 2. リソース作成と初回デプロイ
 
@@ -25,17 +28,23 @@ npx wrangler r2 bucket create hometab-media
 
 出力された `database_id` を `wrangler.jsonc` の `d1_databases[0].database_id` に貼り付けます。
 
-### シークレット変数の登録
+### 必須シークレット変数の登録
 
 ```bash
-# 必須：32文字以上のランダムな暗号化シークレット（openssl rand -hex 32 等で生成）
+# 必須：32文字以上のランダムな暗号化シークレット（例: openssl rand -hex 32）
 npx wrangler secret put APP_SECRET
 
-# 必須：本番環境での初期セットアップ乗っ取りを防止する一時トークン（未設定時は /api/v1/setup が 503 で停止）
+# 必須：本番環境での初期セットアップ乗っ取りを防止する一時トークン
+# 本番（localhost 以外）で未設定の場合、/api/v1/setup は 503 で安全に拒否されます
 npx wrangler secret put SETUP_TOKEN
 ```
 
-> 初期セットアップ完了後、`/api/v1/setup` は自動的に閉じられます（`SETUP_TOKEN` は設定したままで問題ありません）。
+別ドメインのフロントエンドから API へ接続する場合のみ、完全一致オリジンをカンマ区切りで登録します（同一オリジン運用なら不要です）。
+
+```bash
+# 任意：別オリジン許可リスト
+npx wrangler secret put ALLOWED_ORIGINS
+```
 
 ### マイグレーション適用とデプロイ
 
@@ -44,13 +53,13 @@ npm run db:migrate:remote
 npm run deploy
 ```
 
-デプロイ完了後、表示された `https://hometab.<account>.workers.dev` を開くと **初期セットアップウィザード (`/setup`)** が起動します。
+デプロイ完了後、`https://hometab.<account>.workers.dev/setup` を開き、登録した `SETUP_TOKEN` を入力して初回セットアップを完了します。完了後は `/api/v1/setup` が自動的に閉じられます。
 
 ---
 
-## 3. ビデオ通話（NAT越え TURN）の設定（任意・推奨）
+## 3. ビデオ通話（NAT越え TURN）の設定（推奨）
 
-同一 Wi-Fi 内や多くの環境では未設定でも STUN で P2P 通話できますが、実家ルーターや携帯回線（CGNAT）越しでも確実に繋ぐため **Cloudflare Realtime TURN（月 1TB 無料枠）** の設定を推奨します。
+同一 Wi-Fi 内や一般的な環境では未設定でも Google STUN により P2P 通話できますが、実家ルーターや携帯回線（CGNAT）越しでも確実に繋ぐため **Cloudflare Realtime TURN（月 1TB 無料枠）** の設定を推奨します。
 
 1. Cloudflare ダッシュボード → **Calls / Realtime** → **TURN App** を作成。
 2. 発行された `TURN Token ID` と `API Token` をシークレットへ登録：
@@ -73,18 +82,51 @@ npx wrangler secret put VAPID_PRIVATE_KEY
 npx wrangler secret put VAPID_SUBJECT   # 例: mailto:you@example.com
 ```
 
-> 💡 VAPID を設定しない場合でも、管理画面で **Discord / LINE / Slack** を連携しておけば、実家からの着信時にチャットへ応答URL付き通知が届きます。
+> VAPID を設定しない場合でも、管理画面で **Discord / LINE / Slack** を連携しておけば、実家からの着信・おはよう確認・見守りアラートをチャットで受け取れます。通知タップでアプリを開いた際も `GET /api/v1/calls/pending` により呼び出し中の着信画面へ自動合流できます。
 
 ---
 
 ## 5. 共通外部サービスの連携手順
 
-管理画面（`/admin` → **地域・外部サービス** タブ）から設定できます。認証情報はすべて `APP_SECRET` で AES-256-GCM 暗号化して D1 に保存されます。
+管理画面（`/admin` → **地域・外部サービス** タブ）から設定できます。認証情報はすべて `APP_SECRET` による AES-256-GCM で暗号化して D1 に保存されます。
 
-* **Google カレンダー（かんたん読取）**: Google カレンダー設定 →「iCal 形式の非公開アドレス」を貼り付けて有効化。
-* **Google カレンダー（双方向同期）& Google ドライブ（写真自動同期）**:
+### Google カレンダー
+* **方式A（かんたん読取）**: Google カレンダー設定 →「iCal 形式の非公開アドレス（HTTPS）」を貼り付けて有効化。
+* **方式B（双方向同期）**:
   1. Google Cloud Console で OAuth 2.0 クライアント ID（ウェブアプリケーション）を作成。
   2. 承認済みリダイレクト URI に `https://<your-domain>/api/v1/integrations/google/callback` を登録。
-  3. 管理画面へ Client ID / Client Secret を保存し、「Google で認可」をクリック。
-  4. 以後 15 分ごとの Cron トリガーで自動同期されます。
-* **Discord / LINE / Slack**: 管理画面に表示される受信 Webhook URL を各サービス側へ登録すると、チャットからの投稿・LINE ボイスメッセージが自動で実家タブレットの伝言へ届きます。
+  3. 管理画面へ Client ID / Client Secret / Calendar ID（既定 `primary`）を保存し、**「Google で認可」** をクリック。
+  4. 以後 15 分ごとの Cron トリガーで自動同期され、HomeTab 側からの予定登録も Google カレンダーへ反映されます。
+
+### Google ドライブ共有フォルダ（写真スライドショー）
+1. 家族で共有するフォルダを Google ドライブに作成し、URL 末尾のフォルダ ID を控えます。
+2. 上記と同じ OAuth 2.0 クライアント ID / Secret とフォルダ ID を保存し、**「Google で認可」** をクリック。
+3. 15 分ごとの Cron または「今すぐ写真を同期」でフォルダ内の画像（JPEG/PNG/WebP/GIF）が自動で R2 へキャッシュされ、実家タブレットに表示されます。
+
+### Discord / LINE / Slack
+プライバシー保護のため、**外部チャット通知には既定で伝言本文を含めません**（必要な場合のみ管理画面で「通知に伝言本文を含める」を ON にしてください）。
+
+* **Discord**:
+  * 通知送信: サーバーの Webhook URL（`https://discord.com/api/webhooks/...`）を設定。
+  * 伝言受信: 任意の共有シークレット（`inboundToken`）を設定し、`POST /api/v1/webhooks/discord` へ `X-HomeTab-Token` ヘッダ付きで送信（URL クエリ `?token=` は不可）。
+* **LINE Messaging API**:
+  * Channel Access Token / Channel Secret / 通知先 `targetId`（Group ID または User ID）を設定。
+  * 受信許可する送信元 ID を `allowedSourceIds` にカンマ区切りで設定（空欄時は `targetId` からのメッセージのみ受理し、第三者からの投稿を遮断）。
+  * LINE Developers コンソールの Webhook URL に `https://<your-domain>/api/v1/webhooks/line` を登録。テキスト・ボイスメッセージ（自動文字起こし）を取り込めます。
+* **Slack**:
+  * Incoming Webhook URL（`https://hooks.slack.com/...`）および Events API 用の Signing Secret を設定。
+  * 受信許可するチャンネル ID を `allowedChannelIds` に設定（未設定時は受信しません）。
+  * Slack App の Request URL に `https://<your-domain>/api/v1/webhooks/slack` を登録。
+
+---
+
+## 6. 定期実行（Cron）の動作
+
+`wrangler.jsonc` の `triggers.crons`（`*/15 * * * *`）により、15分ごとに以下が自動実行されます。
+
+1. Google カレンダー（iCal / OAuth2）の予定同期
+2. Google ドライブ共有フォルダの写真同期
+3. **見守り自動アラート**:
+   * 朝のおはよう確認期限（`morningEndHour`）を過ぎてもチェックインが無い場合に通知（1日1回）
+   * タブレットが 30 分以上オフラインの場合に通知（1日1回）
+4. 7日以上前の古い Webhook 重複排除レコードの自動削除
