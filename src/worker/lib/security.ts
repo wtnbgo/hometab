@@ -282,7 +282,7 @@ async function hmacSignMedia(secret: string, r2Key: string, exp: number): Promis
 export async function buildSignedMediaUrl(
   r2Key: string,
   appSecret?: string,
-  ttlSec = 900
+  ttlSec = 1800
 ): Promise<string> {
   const exp = Math.floor(Date.now() / 1000) + ttlSec;
   const sig = await hmacSignMedia(appSecret ?? "", r2Key, exp);
