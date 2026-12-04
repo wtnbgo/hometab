@@ -31,3 +31,20 @@
 .animate-soft-pulse {
   animation: softPulse 2.4s ease-in-out infinite;
 }
+
+/* iPhone / iPad PWA (viewport-fit=cover + black-translucent) 向けの安全領域パディング */
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-header {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.875rem);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-bottom-lg {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1.5rem);
+}

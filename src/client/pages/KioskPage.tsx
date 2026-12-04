@@ -436,7 +436,7 @@ export function KioskPage() {
             setAudioUnlocked(true);
             showToast("音声の自動再生・読み上げが有効になりました");
           }}
-          className="flex w-full items-center justify-center gap-3 bg-amber-400 px-4 py-3 text-xl font-bold text-slate-950 shadow"
+          className="safe-header flex w-full items-center justify-center gap-3 bg-amber-400 px-4 pb-3 text-xl font-bold text-slate-950 shadow"
         >
           <Volume2 className="h-7 w-7" />
           ここを1回タップすると、伝言の自動読み上げ・自動再生が有効になります
@@ -444,7 +444,7 @@ export function KioskPage() {
       )}
 
       {/* 上部ヘッダー: 特大時計 + 天気予報 */}
-      <header className="grid gap-4 bg-gradient-to-r from-slate-900 via-slate-800 to-teal-900 px-6 py-5 text-white shadow-lg lg:grid-cols-12 lg:items-center">
+      <header className="safe-header grid gap-4 bg-gradient-to-r from-slate-900 via-slate-800 to-teal-900 px-6 pb-5 text-white shadow-lg lg:grid-cols-12 lg:items-center">
         <div className="lg:col-span-5">
           <div className="flex items-center gap-3 text-teal-200">
             <span className="text-lg font-semibold">{dashboard?.household.householdName ?? "HomeTab"}</span>
@@ -643,7 +643,7 @@ export function KioskPage() {
       </main>
 
       {/* 下部アクションバー: 登録済み家族との通話 & 操作 */}
-      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-4 shadow-inner">
+      <footer className="safe-bottom flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-6 py-4 shadow-inner">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-lg font-bold text-slate-600">テレビ電話:</span>
           {(dashboard?.contacts ?? []).map((contact) => (

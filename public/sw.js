@@ -1,4 +1,4 @@
-const CACHE_NAME = "hometab-shell-v3";
+const CACHE_NAME = "hometab-shell-v4";
 const SHELL_URLS = [
   "/",
   "/manifest.webmanifest",

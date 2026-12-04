@@ -420,7 +420,7 @@ export function VideoCallModal({
         />
       </div>
 
-      <div className="flex items-center justify-center gap-5 bg-slate-950/95 px-6 py-6">
+      <div className="safe-bottom-lg flex items-center justify-center gap-5 bg-slate-950/95 px-6 pt-6">
         {activeCall.direction === "incoming" && phase === "ringing" ? (
           <>
             <button

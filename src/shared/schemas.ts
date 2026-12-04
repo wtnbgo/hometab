@@ -51,6 +51,10 @@ export const LoginSchema = z.object({
   password: z.string().min(1).max(128),
 });
 
+export const UpdateProfileSchema = z.object({
+  name: z.string().trim().min(1, "お名前を入力してください").max(60, "60文字以内で入力してください"),
+});
+
 export const RegisterInviteSchema = z.object({
   token: z.string().min(6),
   name: z.string().min(1).max(60),

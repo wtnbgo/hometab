@@ -69,6 +69,7 @@ adminRoutes.get("/users", async (c) => {
 adminRoutes.patch("/users/:id", async (c) => {
   const id = c.req.param("id");
   const body = (await c.req.json().catch(() => ({}))) as {
+    name?: string;
     canCall?: boolean;
     canAutoAnswer?: boolean;
     role?: "admin" | "family";
@@ -76,6 +77,11 @@ adminRoutes.patch("/users/:id", async (c) => {
   const db = getDb(c.env.DB);
   const existing = await db.select().from(users).where(eq(users.id, id)).get();
   if (!existing) return c.json({ error: "NotFound" }, 404);
+
+  const nextName =
+    typeof body.name === "string" && body.name.trim().length > 0
+      ? body.name.trim().slice(0, 60)
+      : existing.name;
 
   // L-2: 最後の管理者が family へ降格して管理者不在になるのを防止
   if (existing.role === "admin" && body.role === "family") {
@@ -88,6 +94,7 @@ adminRoutes.patch("/users/:id", async (c) => {
   await db
     .update(users)
     .set({
+      name: nextName,
       canCall: body.canCall !== undefined ? (body.canCall ? 1 : 0) : existing.canCall,
       canAutoAnswer: body.canAutoAnswer !== undefined ? (body.canAutoAnswer ? 1 : 0) : existing.canAutoAnswer,
       role: body.role === "admin" || body.role === "family" ? body.role : existing.role,

@@ -51,7 +51,7 @@ export function SetupPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-900 via-slate-800 to-teal-900 p-4">
+    <div className="safe-top safe-bottom flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-900 via-slate-800 to-teal-900 p-4">
       <div className="w-full max-w-xl rounded-3xl bg-white p-8 shadow-2xl">
         <div className="flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-teal-600 text-white">

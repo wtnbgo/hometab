@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { eq } from "drizzle-orm";
-import { LoginSchema, RegisterInviteSchema } from "@shared/schemas";
+import { LoginSchema, RegisterInviteSchema, UpdateProfileSchema } from "@shared/schemas";
 import type { AppBindings } from "../env";
 import { getDb, sessions, users } from "../db";
 import {
@@ -27,6 +27,27 @@ authRoutes.get("/me", async (c) => {
     return c.json({ authenticated: false, principal: null });
   }
   return c.json({ authenticated: true, principal });
+});
+
+// ログイン中ユーザー自身の表示名を変更
+authRoutes.patch("/me", requireAuth({ allowUser: true }), async (c) => {
+  const principal = c.get("principal")!;
+  if (principal.kind !== "user") return c.json({ error: "Forbidden" }, 403);
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpdateProfileSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", message: "お名前は1〜60文字で入力してください" }, 400);
+  }
+
+  const db = getDb(c.env.DB);
+  await db
+    .update(users)
+    .set({ name: parsed.data.name })
+    .where(eq(users.id, principal.user.id))
+    .run();
+
+  return c.json({ ok: true, name: parsed.data.name });
 });
 
 // M-2: WebSocket 接続用の短命ワンタイムチケット発行（30秒有効・1回限り消費）

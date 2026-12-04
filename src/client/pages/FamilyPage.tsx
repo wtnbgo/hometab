@@ -9,6 +9,7 @@ import {
   LogOut,
   MessageSquare,
   Mic,
+  Pencil,
   Phone,
   Plus,
   Send,
@@ -83,6 +84,9 @@ export function FamilyPage() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const [notice, setNotice] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState(false);
+  const [nameInput, setNameInput] = useState("");
+  const [savingName, setSavingName] = useState(false);
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -309,18 +313,54 @@ export function FamilyPage() {
     navigate("/login", { replace: true });
   };
 
+  const handleOpenNameEdit = () => {
+    setNameInput(user?.user.name ?? "");
+    setEditingName(true);
+  };
+
+  const handleSaveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = nameInput.trim();
+    if (!trimmed) return;
+    setSavingName(true);
+    try {
+      const res = await apiFetch<{ name: string }>("/api/v1/auth/me", {
+        method: "PATCH",
+        body: JSON.stringify({ name: trimmed }),
+      });
+      setUser((prev) => (prev ? { ...prev, user: { ...prev.user, name: res.name } } : prev));
+      setEditingName(false);
+      flash(`表示名を「${res.name}」に変更しました`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "名前の変更に失敗しました");
+    } finally {
+      setSavingName(false);
+    }
+  };
+
   const primaryDevice = devices[0] ?? null;
 
   return (
-    <div className="min-h-screen bg-slate-100 pb-24">
-      {/* ヘッダー */}
-      <header className="sticky top-0 z-20 bg-slate-900 px-4 py-3.5 text-white shadow">
-        <div className="mx-auto flex max-w-2xl items-center justify-between">
-          <div>
+    <div className="min-h-screen bg-slate-100 pb-28">
+      {/* ヘッダー（iPhone Dynamic Island / ノッチ回避の safe-header 対応） */}
+      <header className="safe-header sticky top-0 z-20 bg-slate-900 px-4 pb-3.5 text-white shadow">
+        <div className="mx-auto flex max-w-2xl items-center justify-between gap-2">
+          <div className="min-w-0">
             <h1 className="text-lg font-bold">HomeTab 家族アプリ</h1>
-            <p className="text-xs text-slate-300">{user?.user.name ?? ""} としてログイン中</p>
+            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-300">
+              <span className="truncate">{user?.user.name ?? ""} としてログイン中</span>
+              <button
+                type="button"
+                onClick={handleOpenNameEdit}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold text-teal-200 hover:bg-white/20"
+                title="自分の表示名を変更"
+              >
+                <Pencil className="h-3 w-3" />
+                名前変更
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {user?.user.role === "admin" && (
               <Link
                 to="/admin"
@@ -341,6 +381,52 @@ export function FamilyPage() {
           </div>
         </div>
       </header>
+
+      {/* 自分の表示名変更モーダル */}
+      {editingName && (
+        <div
+          onClick={() => setEditingName(false)}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/60 p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSaveName}
+            className="w-full max-w-sm space-y-4 rounded-2xl bg-white p-5 shadow-2xl"
+          >
+            <div>
+              <h2 className="text-base font-bold text-slate-900">自分の表示名を変更</h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                実家タブレットの伝言やテレビ電話ボタンに表示される名前です。
+              </p>
+            </div>
+            <input
+              type="text"
+              required
+              maxLength={60}
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              placeholder="例: 太郎、お兄ちゃん"
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base focus:border-teal-500 focus:outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingName(false)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700"
+              >
+                キャンセル
+              </button>
+              <button
+                type="submit"
+                disabled={savingName}
+                className="rounded-xl bg-teal-600 px-4 py-2 text-sm font-bold text-white hover:bg-teal-700 disabled:opacity-50"
+              >
+                {savingName ? "保存中..." : "保存する"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <main className="mx-auto max-w-2xl space-y-5 p-4">
         {/* 実家タブレット見守りステータスカード */}
@@ -724,8 +810,8 @@ export function FamilyPage() {
         }}
       />
 
-      {/* モバイル下部ナビゲーション */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur">
+      {/* モバイル下部ナビゲーション（iPhone ホームバー回避の safe-bottom 対応） */}
+      <nav className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto grid max-w-2xl grid-cols-4">
           {[
             { key: "messages" as const, label: "伝言", icon: MessageSquare },
