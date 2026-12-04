@@ -5,11 +5,14 @@ import { apiFetch, getStoredDeviceToken } from "./api";
 export function useRealtime(
   enabled: boolean,
   mode: "device" | "user",
-  onEvent: (event: RealtimeEvent) => void
+  onEvent: (event: RealtimeEvent) => void,
+  onRevoked?: () => void
 ) {
   const [connected, setConnected] = useState(false);
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
+  const onRevokedRef = useRef(onRevoked);
+  onRevokedRef.current = onRevoked;
   const wsRef = useRef<WebSocket | null>(null);
 
   const send = useCallback((payload: Record<string, unknown>) => {
@@ -82,8 +85,11 @@ export function useRealtime(
         setConnected(false);
         if (wsRef.current === ws) wsRef.current = null;
         if (pingTimer) window.clearInterval(pingTimer);
-        // H-7: 4001 (Session revoked) の場合は再接続しない
-        if (ev.code === 4001) return;
+        // H-7 / M-4: 4001 (Session/Device revoked) の場合は再接続せずコールバック通知
+        if (ev.code === 4001) {
+          onRevokedRef.current?.();
+          return;
+        }
         scheduleReconnect();
       };
 

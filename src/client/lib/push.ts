@@ -46,3 +46,23 @@ export async function subscribeWebPush(): Promise<{ ok: boolean; message: string
 
   return { ok: true, message: "着信プッシュ通知を有効にしました！" };
 }
+
+/**
+ * L-12: ログアウト時に共用端末へ着信通知が残らないよう Push 購読を解除する。
+ */
+export async function unsubscribeWebPush(): Promise<void> {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) return;
+    const endpoint = sub.endpoint;
+    await sub.unsubscribe().catch(() => undefined);
+    await apiFetch("/api/v1/push/subscribe", {
+      method: "DELETE",
+      body: JSON.stringify({ endpoint }),
+    }).catch(() => undefined);
+  } catch {
+    // ignore
+  }
+}

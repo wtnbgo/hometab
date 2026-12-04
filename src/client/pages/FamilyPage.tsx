@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bell,
@@ -32,7 +32,7 @@ import type {
 } from "@shared/types";
 import { apiFetch } from "../lib/api";
 import { useRealtime } from "../lib/realtime";
-import { subscribeWebPush } from "../lib/push";
+import { subscribeWebPush, unsubscribeWebPush } from "../lib/push";
 import { VoiceRecorder } from "../components/VoiceRecorder";
 import { VideoCallModal, type ActiveCallState } from "../components/VideoCallModal";
 
@@ -59,8 +59,8 @@ export function FamilyPage() {
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [callLogs, setCallLogs] = useState<CallLogItem[]>([]);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
-  const [callSignal, setCallSignal] = useState<RealtimeEvent | null>(null);
   const [callingBusy, setCallingBusy] = useState(false);
+  const callSignalHandlerRef = useRef<((event: RealtimeEvent) => void) | null>(null);
 
   // テキスト伝言フォーム
   const [textBody, setTextBody] = useState("");
@@ -118,7 +118,7 @@ export function FamilyPage() {
       setUser(me.principal);
       await loadAll();
 
-      // 通知リンク (?call=cal_xxx) から開いた場合は即座に着信画面へ参加
+      // 通知リンク (?call=cal_xxx) または H-2: 自分宛ての呼び出し中着信 (/calls/pending) をチェック
       const incomingCallId = searchParams.get("call");
       if (incomingCallId) {
         const res = await apiFetch<{ call: CallSessionInfo; status: string }>(
@@ -128,9 +128,33 @@ export function FamilyPage() {
           setActiveCall({ session: res.call, direction: "incoming" });
         }
         setSearchParams({}, { replace: true });
+      } else {
+        const pending = await apiFetch<{ call: CallSessionInfo | null }>("/api/v1/calls/pending").catch(
+          () => null
+        );
+        if (pending?.call) {
+          setActiveCall({ session: pending.call, direction: "incoming" });
+        }
       }
     })();
   }, [loadAll, navigate, searchParams, setSearchParams]);
+
+  // H-2: バックグラウンドから復帰したときも未応答の着信を確認
+  useEffect(() => {
+    if (!user) return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      void apiFetch<{ call: CallSessionInfo | null }>("/api/v1/calls/pending")
+        .then((res) => {
+          if (res.call) {
+            setActiveCall((prev) => prev ?? { session: res.call!, direction: "incoming" });
+          }
+        })
+        .catch(() => undefined);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [user]);
 
   const handleRealtime = useCallback(
     (event: RealtimeEvent) => {
@@ -161,7 +185,7 @@ export function FamilyPage() {
         event.type === "call:hangup" ||
         event.type === "call:signal"
       ) {
-        setCallSignal(event);
+        callSignalHandlerRef.current?.(event);
       }
     },
     [loadAll]
@@ -280,6 +304,7 @@ export function FamilyPage() {
   };
 
   const handleLogout = async () => {
+    await unsubscribeWebPush();
     await apiFetch("/api/v1/auth/logout", { method: "POST" });
     navigate("/login", { replace: true });
   };
@@ -691,10 +716,9 @@ export function FamilyPage() {
         activeCall={activeCall}
         selfKind="user"
         sendRealtime={sendRealtime}
-        incomingSignal={callSignal}
+        signalHandlerRef={callSignalHandlerRef}
         onClose={(reason) => {
           setActiveCall(null);
-          setCallSignal(null);
           void loadAll();
           if (reason) flash(reason);
         }}

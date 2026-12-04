@@ -19,11 +19,6 @@ export interface ActiveCallRecord {
   createdAt: number;
 }
 
-interface RateLimitBucket {
-  count: number;
-  resetAt: number;
-}
-
 const MAX_WS_MESSAGE_BYTES = 64 * 1024;
 const CALL_RING_TTL_MS = 3 * 60 * 1000;
 const CALL_ACTIVE_TTL_MS = 4 * 60 * 60 * 1000;
@@ -37,7 +32,6 @@ const CALL_ACTIVE_TTL_MS = 4 * 60 * 60 * 1000;
  * - レートリミット（H-6 対策）
  */
 export class RoomHub extends DurableObject<Env> {
-  private rateLimits = new Map<string, RateLimitBucket>();
   private socketRate = new WeakMap<WebSocket, { count: number; resetAt: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -60,6 +54,12 @@ export class RoomHub extends DurableObject<Env> {
         session_id TEXT,
         expires_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS do_rate_limits (
+        bucket_key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL,
+        reset_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_do_rate_limits_reset ON do_rate_limits(reset_at);
     `);
   }
 
@@ -185,24 +185,44 @@ export class RoomHub extends DurableObject<Env> {
       return Response.json({ ok: true, meta });
     }
 
-    // 8. レートリミット（H-6）
+    // 8. レートリミット（M-1: DO SQLite 永続化 + 期限切れ掃除）
     if (url.pathname === "/ratelimit/check" && request.method === "POST") {
       const body = (await request.json()) as { key: string; limit: number; windowSec: number };
       const now = Date.now();
-      const existing = this.rateLimits.get(body.key);
-      if (!existing || existing.resetAt <= now) {
-        this.rateLimits.set(body.key, { count: 1, resetAt: now + body.windowSec * 1000 });
+      this.ctx.storage.sql.exec(`DELETE FROM do_rate_limits WHERE reset_at <= ?`, now);
+
+      const rows = this.ctx.storage.sql
+        .exec(`SELECT count, reset_at FROM do_rate_limits WHERE bucket_key = ?`, body.key)
+        .toArray();
+      const existing = rows[0];
+
+      if (!existing) {
+        const resetAt = now + body.windowSec * 1000;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO do_rate_limits (bucket_key, count, reset_at) VALUES (?, 1, ?)`,
+          body.key,
+          resetAt
+        );
         return Response.json({ allowed: true, remaining: Math.max(0, body.limit - 1) });
       }
-      if (existing.count >= body.limit) {
+
+      const currentCount = Number(existing.count);
+      const resetAt = Number(existing.reset_at);
+      if (currentCount >= body.limit) {
         return Response.json({
           allowed: false,
           remaining: 0,
-          retryAfterSec: Math.ceil((existing.resetAt - now) / 1000),
+          retryAfterSec: Math.max(1, Math.ceil((resetAt - now) / 1000)),
         });
       }
-      existing.count += 1;
-      return Response.json({ allowed: true, remaining: Math.max(0, body.limit - existing.count) });
+
+      const nextCount = currentCount + 1;
+      this.ctx.storage.sql.exec(
+        `UPDATE do_rate_limits SET count = ? WHERE bucket_key = ?`,
+        nextCount,
+        body.key
+      );
+      return Response.json({ allowed: true, remaining: Math.max(0, body.limit - nextCount) });
     }
 
     // 9. WebSocket アップグレード
@@ -341,19 +361,45 @@ export class RoomHub extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket) {
     const meta = ws.deserializeAttachment() as SocketMeta | null;
-    if (meta?.kind === "device") {
-      const remaining = this.ctx.getWebSockets().filter((sock) => {
-        if (sock === ws) return false;
-        const m = sock.deserializeAttachment() as SocketMeta | null;
-        return m?.kind === "device" && m.id === meta.id;
-      });
-      if (remaining.length === 0) {
+    if (!meta) return;
+
+    const remaining = this.ctx.getWebSockets().filter((sock) => {
+      if (sock === ws) return false;
+      const m = sock.deserializeAttachment() as SocketMeta | null;
+      return m?.kind === meta.kind && m.id === meta.id;
+    });
+
+    if (remaining.length === 0) {
+      if (meta.kind === "device") {
         this.broadcast({
           type: "presence:update",
           deviceId: meta.id,
           online: false,
           lastSeenAt: new Date().toISOString(),
         });
+      }
+
+      // M-2: 切断された当事者に紐づく未終了通話があれば相手へ hangup を通知して後始末
+      const rows = this.ctx.storage.sql
+        .exec(
+          `DELETE FROM do_active_calls
+           WHERE (caller_kind = ? AND caller_id = ?) OR (callee_kind = ? AND callee_id = ?)
+           RETURNING call_id, caller_kind, caller_id, callee_kind, callee_id`,
+          meta.kind,
+          meta.id,
+          meta.kind,
+          meta.id
+        )
+        .toArray();
+      for (const row of rows) {
+        const callId = String(row.call_id);
+        const callerKind = row.caller_kind === "device" ? "device" : "user";
+        const callerId = String(row.caller_id);
+        const calleeKind = row.callee_kind === "device" ? "device" : "user";
+        const calleeId = String(row.callee_id);
+        const ev: RealtimeEvent = { type: "call:hangup", callId };
+        this.sendToTarget(ev, callerKind, callerId, ws);
+        this.sendToTarget(ev, calleeKind, calleeId, ws);
       }
     }
   }
@@ -385,11 +431,21 @@ export class RoomHub extends DurableObject<Env> {
 
   private pruneCalls() {
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      `DELETE FROM do_active_calls WHERE (accepted = 0 AND created_at < ?) OR (accepted = 1 AND created_at < ?)`,
-      now - CALL_RING_TTL_MS,
-      now - CALL_ACTIVE_TTL_MS
-    );
+    // M-2: 期限切れ通話削除時に双方当事者へ hangup を通知してチャイム鳴りっぱなしを防止
+    const expired = this.ctx.storage.sql
+      .exec(
+        `DELETE FROM do_active_calls
+         WHERE (accepted = 0 AND created_at < ?) OR (accepted = 1 AND created_at < ?)
+         RETURNING call_id, caller_kind, caller_id, callee_kind, callee_id`,
+        now - CALL_RING_TTL_MS,
+        now - CALL_ACTIVE_TTL_MS
+      )
+      .toArray();
+    for (const row of expired) {
+      const ev: RealtimeEvent = { type: "call:hangup", callId: String(row.call_id) };
+      this.sendToTarget(ev, row.caller_kind === "device" ? "device" : "user", String(row.caller_id));
+      this.sendToTarget(ev, row.callee_kind === "device" ? "device" : "user", String(row.callee_id));
+    }
   }
 
   private pruneTickets() {

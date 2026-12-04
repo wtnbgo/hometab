@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_KIOSK_SETTINGS, LoginSchema } from "@shared/schemas";
+import { DEFAULT_KIOSK_SETTINGS, LoginSchema, UpdateHouseholdSchema } from "@shared/schemas";
+import { getLocalStartOfDayUtcIso } from "@shared/kiosk";
 import { timingSafeEqualStr, verifyPasswordConstantTime, hashPassword } from "@worker/lib/crypto";
 import { assertValidAppSecret, encryptJson } from "@worker/lib/secret-box";
 import {
@@ -40,6 +41,8 @@ describe("H-9: APP_SECRET 強度検証（既知の固定鍵を拒否）", () => 
     expect(() => assertValidAppSecret("")).toThrow();
     expect(() => assertValidAppSecret("short-key")).toThrow();
     expect(() => assertValidAppSecret("dev-local-secret-please-change-in-production-32chars")).toThrow();
+    expect(() => assertValidAppSecret("REPLACE_WITH_AT_LEAST_32_CHARS_RANDOM_HEX_SECRET")).toThrow();
+    expect(() => assertValidAppSecret("REPLACE_WITH_ANYTHING_LONG_ENOUGH_32_CHARS")).toThrow();
     await expect(encryptJson({ a: 1 }, "")).rejects.toThrow();
   });
 });
@@ -69,6 +72,10 @@ describe("M-4: 外部 URL 検証（SSRF 対策）", () => {
     expect(() => validateExternalUrl("https://127.0.0.1/cal.ics")).toThrow();
     expect(() => validateExternalUrl("https://192.168.1.10/cal.ics")).toThrow();
     expect(() => validateExternalUrl("https://169.254.169.254/latest/meta-data")).toThrow();
+    expect(() => validateExternalUrl("https://[::ffff:127.0.0.1]/cal.ics")).toThrow();
+    expect(() => validateExternalUrl("https://[::ffff:7f00:1]/cal.ics")).toThrow();
+    expect(() => validateExternalUrl("https://198.18.0.1/cal.ics")).toThrow();
+    expect(() => validateExternalUrl("https://224.0.0.1/cal.ics")).toThrow();
     expect(() => validateExternalUrl("https://user:pass@example.com/cal.ics")).toThrow();
     expect(() => validateExternalUrl("https://evil.example/webhook", { allowedHosts: ["hooks.slack.com"] })).toThrow();
   });
@@ -115,5 +122,16 @@ describe("L-1 / M-8 / M-9 / M-11: 定時間比較・パスワード長上限・D
   it("自動応答は既定 OFF で、夜間自動応答禁止は既定 ON である", () => {
     expect(DEFAULT_KIOSK_SETTINGS.allowAutoAnswer).toBe(false);
     expect(DEFAULT_KIOSK_SETTINGS.autoAnswerQuietDuringNight).toBe(true);
+  });
+
+  it("タイムゾーン検証が不正値を拒否し、JST 当日 8:30 の予定が落ちない UTC 当日開始時刻を算出する", () => {
+    expect(UpdateHouseholdSchema.safeParse({ timezone: "JST" }).success).toBe(false);
+    expect(UpdateHouseholdSchema.safeParse({ timezone: "Asia/Tokyo" }).success).toBe(true);
+
+    // 2026-12-04 10:00 JST (= 2026-12-04T01:00:00Z) の当日 00:00 JST は 2026-12-03T15:00:00.000Z
+    const startUtc = getLocalStartOfDayUtcIso(new Date("2026-12-04T01:00:00.000Z"), "Asia/Tokyo");
+    expect(startUtc).toBe("2026-12-03T15:00:00.000Z");
+    // JST 08:30 の通院 (= 2026-12-03T23:30:00.000Z) が当日以降として正しく含まれる
+    expect("2026-12-03T23:30:00.000Z" >= startUtc).toBe(true);
   });
 });

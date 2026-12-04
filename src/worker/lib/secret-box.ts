@@ -1,6 +1,7 @@
 const KNOWN_WEAK_SECRETS = new Set([
   "dev-local-secret-please-change-in-production-32chars",
   "hometab-default-dev-secret-please-set-APP_SECRET",
+  "REPLACE_WITH_AT_LEAST_32_CHARS_RANDOM_HEX_SECRET",
   "changeme",
   "secret",
 ]);
@@ -24,7 +25,11 @@ function base64ToBytes(b64: string): Uint8Array {
 
 export function assertValidAppSecret(secret?: string): string {
   const trimmed = secret?.trim() ?? "";
-  if (trimmed.length < 32 || KNOWN_WEAK_SECRETS.has(trimmed)) {
+  if (
+    trimmed.length < 32 ||
+    KNOWN_WEAK_SECRETS.has(trimmed) ||
+    trimmed.toUpperCase().startsWith("REPLACE_WITH")
+  ) {
     throw new Error(
       "APP_SECRET が未設定または脆弱な既定値です。32文字以上のランダムなシークレットを設定してください。"
     );

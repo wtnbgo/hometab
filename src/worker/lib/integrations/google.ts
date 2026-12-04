@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
+import { getLocalDateString } from "@shared/kiosk";
 import type { Env } from "../../env";
-import { calendarEvents, getDb, photos } from "../../db";
+import { calendarEvents, getDb, householdSettings, photos } from "../../db";
 import { generateId } from "../crypto";
 import {
   detectSafeImageFormat,
@@ -226,7 +227,11 @@ export async function pushEventToGoogleCalendar(
     const accessToken = await exchangeRefreshToken(config.clientId, config.clientSecret, config.refreshToken);
     const calId = encodeURIComponent(config.calendarId || "primary");
 
-    const startDate = input.startAt.slice(0, 10);
+    const db = getDb(env.DB);
+    const household = await db.select().from(householdSettings).where(eq(householdSettings.id, "default")).get();
+    const tz = household?.timezone ?? env.TIMEZONE ?? "Asia/Tokyo";
+    // M-7: 終日予定は家庭タイムゾーンのローカル日付で書き出し（UTC の前日ずれ防止）
+    const startDate = getLocalDateString(new Date(input.startAt), tz);
     const endIso =
       input.endAt || new Date(new Date(input.startAt).getTime() + 60 * 60 * 1000).toISOString();
 

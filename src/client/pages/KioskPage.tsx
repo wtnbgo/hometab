@@ -16,9 +16,10 @@ import {
   WifiOff,
 } from "lucide-react";
 import { DEFAULT_KIOSK_SETTINGS, type KioskSettings } from "@shared/schemas";
-import { isMorningCheckinWindow, isNightTime, shouldAutoAnnounce } from "@shared/kiosk";
+import { getLocalHourInZone, isMorningCheckinWindow, isNightTime, shouldAutoAnnounce } from "@shared/kiosk";
 import type { CallSessionInfo, DashboardPayload, MessageItem, RealtimeEvent } from "@shared/types";
 import {
+  ApiError,
   apiFetch,
   getStoredDeviceToken,
   setStoredDeviceToken,
@@ -67,10 +68,10 @@ export function KioskPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [checkinBusy, setCheckinBusy] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
-  const [callSignal, setCallSignal] = useState<RealtimeEvent | null>(null);
 
   const lastInteractionRef = useRef<number>(Date.now());
   const announcedIdsRef = useRef<Set<string>>(new Set());
+  const callSignalHandlerRef = useRef<((event: RealtimeEvent) => void) | null>(null);
 
   useWakeLock(paired);
 
@@ -95,7 +96,8 @@ export function KioskPage() {
         }
       }
     } catch (err) {
-      if (err instanceof Error && err.message.includes("401")) {
+      // M-4: 日本語メッセージではなく HTTP ステータスコードで 401 を判定し、確実に再ペアリング画面へ戻す
+      if (err instanceof ApiError && err.status === 401) {
         setStoredDeviceToken(null);
         setPaired(false);
       }
@@ -171,7 +173,7 @@ export function KioskPage() {
 
         if (!announcedIdsRef.current.has(msg.id)) {
           announcedIdsRef.current.add(msg.id);
-          const hour = new Date().getHours();
+          const hour = getLocalHourInZone(new Date(), dashboard?.household.timezone);
           if (shouldAutoAnnounce(hour, msg.type, settings)) {
             showToast(`${msg.senderName}さんから新しい伝言が届きました`);
             if (audioUnlocked) {
@@ -219,13 +221,23 @@ export function KioskPage() {
         event.type === "call:hangup" ||
         event.type === "call:signal"
       ) {
-        setCallSignal(event);
+        callSignalHandlerRef.current?.(event);
       }
     },
-    [audioUnlocked, loadDashboard, playMessage, settings, showToast]
+    [audioUnlocked, dashboard?.household.timezone, loadDashboard, playMessage, settings, showToast]
   );
 
-  const { connected, send: sendRealtime } = useRealtime(paired, "device", handleRealtimeEvent);
+  const handleDeviceRevoked = useCallback(() => {
+    setStoredDeviceToken(null);
+    setPaired(false);
+  }, []);
+
+  const { connected, send: sendRealtime } = useRealtime(
+    paired,
+    "device",
+    handleRealtimeEvent,
+    handleDeviceRevoked
+  );
 
   const handleStartCall = async (targetUserId: string, contactName: string) => {
     recordInteraction();
@@ -353,7 +365,7 @@ export function KioskPage() {
     }
   };
 
-  const currentHour = now.getHours();
+  const currentHour = getLocalHourInZone(now, dashboard?.household.timezone);
   const clockText = formatJaClock(now);
   const dateText = formatJaDate(now);
 
@@ -718,10 +730,9 @@ export function KioskPage() {
         activeCall={activeCall}
         selfKind="device"
         sendRealtime={sendRealtime}
-        incomingSignal={callSignal}
+        signalHandlerRef={callSignalHandlerRef}
         onClose={(reason) => {
           setActiveCall(null);
-          setCallSignal(null);
           if (reason) showToast(reason);
         }}
       />

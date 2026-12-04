@@ -1,6 +1,6 @@
 import { Hono } from "hono";
-import { desc, eq } from "drizzle-orm";
-import { isNightTime } from "@shared/kiosk";
+import { and, desc, eq, gt, or } from "drizzle-orm";
+import { getLocalHourInZone, isNightTime } from "@shared/kiosk";
 import type { CallLogItem, CallSessionInfo } from "@shared/types";
 import type { AppBindings } from "../env";
 import { callLogs, devices, getDb, householdSettings, users } from "../db";
@@ -20,15 +20,44 @@ import { parseDeviceSettings } from "./devices";
 export const callRoutes = new Hono<AppBindings>();
 
 const VALID_END_STATUSES = new Set(["ended", "rejected", "missed"]);
+const CALL_RING_MAX_AGE_MS = 3 * 60 * 1000;
 
-function getLocalHour(timeZone: string): number {
-  const str = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hour: "numeric",
-    hour12: false,
-  }).format(new Date());
-  const h = Number(str);
-  return Number.isFinite(h) ? h % 24 : new Date().getHours();
+async function hydrateCallSession(
+  db: ReturnType<typeof getDb>,
+  log: typeof callLogs.$inferSelect,
+  iceServers: CallSessionInfo["iceServers"]
+): Promise<CallSessionInfo> {
+  let callerName = "実家タブレット";
+  let calleeName = "家族";
+
+  if (log.callerType === "device") {
+    const d = await db.select().from(devices).where(eq(devices.id, log.callerId)).get();
+    if (d) callerName = d.name;
+  } else {
+    const u = await db.select().from(users).where(eq(users.id, log.callerId)).get();
+    if (u) callerName = u.name;
+  }
+
+  if (log.calleeType === "device") {
+    const d = await db.select().from(devices).where(eq(devices.id, log.calleeId)).get();
+    if (d) calleeName = d.name;
+  } else {
+    const u = await db.select().from(users).where(eq(users.id, log.calleeId)).get();
+    if (u) calleeName = u.name;
+  }
+
+  return {
+    callId: log.id,
+    callerKind: log.callerType === "device" ? "device" : "user",
+    callerId: log.callerId,
+    callerName,
+    calleeKind: log.calleeType === "device" ? "device" : "user",
+    calleeId: log.calleeId,
+    calleeName,
+    autoAnswer: false,
+    iceServers,
+    startedAt: log.startedAt,
+  };
 }
 
 function isCallParticipant(
@@ -119,7 +148,7 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
     const devSettings = parseDeviceSettings(targetDevice.settingsJson);
     const household = await db.select().from(householdSettings).where(eq(householdSettings.id, "default")).get();
     const tz = household?.timezone ?? c.env.TIMEZONE ?? "Asia/Tokyo";
-    const localHour = getLocalHour(tz);
+    const localHour = getLocalHourInZone(new Date(), tz);
     const blockedByNight = devSettings.autoAnswerQuietDuringNight && isNightTime(localHour, devSettings);
 
     callerKind = "user";
@@ -208,7 +237,39 @@ callRoutes.post("/", requireAuth({ allowDevice: true, allowUser: true }), async 
   return c.json({ ok: true, call: session }, 201);
 });
 
-// H-1: 進行中通話の取得（当事者または管理者のみ許可）
+// H-2: 自分宛ての呼び出し中着信（3分以内）を取得（アプリを閉じていた家族が Push 通知タップで合流するため）
+callRoutes.get("/pending", requireAuth({ allowDevice: true, allowUser: true }), async (c) => {
+  const principal = c.get("principal")!;
+  const calleeType = principal.kind === "device" ? "device" : principal.kind === "user" ? "user" : null;
+  const calleeId = principal.kind === "device" ? principal.device.id : principal.kind === "user" ? principal.user.id : null;
+  if (!calleeType || !calleeId) return c.json({ call: null });
+
+  const db = getDb(c.env.DB);
+  const cutoffIso = new Date(Date.now() - CALL_RING_MAX_AGE_MS).toISOString();
+  const pending = await db
+    .select()
+    .from(callLogs)
+    .where(
+      and(
+        eq(callLogs.calleeType, calleeType),
+        eq(callLogs.calleeId, calleeId),
+        eq(callLogs.status, "ringing"),
+        gt(callLogs.startedAt, cutoffIso)
+      )
+    )
+    .orderBy(desc(callLogs.startedAt))
+    .get();
+
+  if (!pending) {
+    return c.json({ call: null });
+  }
+
+  const iceServers = await generateIceServers(c.env);
+  const session = await hydrateCallSession(db, pending, iceServers);
+  return c.json({ call: session });
+});
+
+// H-1 / L-11: 進行中通話の取得（当事者または管理者のみ許可、3分超過の古い ringing は missed 扱い）
 callRoutes.get("/:id", requireAuth({ allowDevice: true, allowUser: true }), async (c) => {
   const principal = c.get("principal")!;
   const id = c.req.param("id");
@@ -220,40 +281,13 @@ callRoutes.get("/:id", requireAuth({ allowDevice: true, allowUser: true }), asyn
     return c.json({ error: "Forbidden", message: "この通話へのアクセス権限がありません" }, 403);
   }
 
+  const isExpiredRinging =
+    log.status === "ringing" && Date.now() - new Date(log.startedAt).getTime() > CALL_RING_MAX_AGE_MS;
+  const effectiveStatus = isExpiredRinging ? "missed" : log.status;
+
   const iceServers = await generateIceServers(c.env);
-  let callerName = "実家タブレット";
-  let calleeName = "家族";
-
-  if (log.callerType === "device") {
-    const d = await db.select().from(devices).where(eq(devices.id, log.callerId)).get();
-    if (d) callerName = d.name;
-  } else {
-    const u = await db.select().from(users).where(eq(users.id, log.callerId)).get();
-    if (u) callerName = u.name;
-  }
-
-  if (log.calleeType === "device") {
-    const d = await db.select().from(devices).where(eq(devices.id, log.calleeId)).get();
-    if (d) calleeName = d.name;
-  } else {
-    const u = await db.select().from(users).where(eq(users.id, log.calleeId)).get();
-    if (u) calleeName = u.name;
-  }
-
-  const session: CallSessionInfo = {
-    callId: log.id,
-    callerKind: log.callerType === "device" ? "device" : "user",
-    callerId: log.callerId,
-    callerName,
-    calleeKind: log.calleeType === "device" ? "device" : "user",
-    calleeId: log.calleeId,
-    calleeName,
-    autoAnswer: false,
-    iceServers,
-    startedAt: log.startedAt,
-  };
-
-  return c.json({ call: session, status: log.status });
+  const session = await hydrateCallSession(db, log, iceServers);
+  return c.json({ call: session, status: effectiveStatus });
 });
 
 // H-1: 通話終了（当事者または管理者のみ許可、列挙ステータスのみ受理、当事者のみへ通知）
@@ -286,23 +320,29 @@ callRoutes.post("/:id/end", requireAuth({ allowDevice: true, allowUser: true }),
   return c.json({ ok: true });
 });
 
-// H-1: 通話履歴一覧（管理者は全件、一般家族は自分が当事者の通話のみ閲覧可能）
+// H-1 / L-11: 通話履歴一覧（SQL WHERE 句で当事者絞り込み）
 callRoutes.get("/", requireAuth({ allowUser: true }), async (c) => {
   const principal = c.get("principal")!;
   if (principal.kind !== "user") return c.json({ error: "Forbidden" }, 403);
 
   const db = getDb(c.env.DB);
-  const rows = await db.select().from(callLogs).orderBy(desc(callLogs.startedAt)).limit(50).all();
-  const filtered =
+  const rows =
     principal.user.role === "admin"
-      ? rows
-      : rows.filter(
-          (r) =>
-            (r.callerType === "user" && r.callerId === principal.user.id) ||
-            (r.calleeType === "user" && r.calleeId === principal.user.id)
-        );
+      ? await db.select().from(callLogs).orderBy(desc(callLogs.startedAt)).limit(30).all()
+      : await db
+          .select()
+          .from(callLogs)
+          .where(
+            or(
+              and(eq(callLogs.callerType, "user"), eq(callLogs.callerId, principal.user.id)),
+              and(eq(callLogs.calleeType, "user"), eq(callLogs.calleeId, principal.user.id))
+            )
+          )
+          .orderBy(desc(callLogs.startedAt))
+          .limit(30)
+          .all();
 
-  const list: CallLogItem[] = filtered.slice(0, 30).map((r) => ({
+  const list: CallLogItem[] = rows.map((r) => ({
     id: r.id,
     callerType: r.callerType,
     callerId: r.callerId,

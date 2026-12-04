@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { desc, eq } from "drizzle-orm";
+import { UpdatePhotoSchema } from "@shared/schemas";
 import type { PhotoItem } from "@shared/types";
 import type { AppBindings } from "../env";
 import { getDb, photos } from "../db";
@@ -113,18 +114,31 @@ photoRoutes.post("/", requireAuth({ allowUser: true, apiScope: "photos:write" })
 
 photoRoutes.patch("/:id", requireAuth({ allowUser: true }), async (c) => {
   const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => ({}))) as { caption?: string | null; enabled?: boolean };
+  const principal = c.get("principal")!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpdatePhotoSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: "ValidationError", details: parsed.error.flatten() }, 400);
+  }
+
   const db = getDb(c.env.DB);
   const existing = await db.select().from(photos).where(eq(photos.id, id)).get();
   if (!existing) {
     return c.json({ error: "NotFound" }, 404);
   }
+  if (
+    principal.kind === "user" &&
+    principal.user.role !== "admin" &&
+    existing.uploadedBy !== principal.user.name
+  ) {
+    return c.json({ error: "Forbidden", message: "他のメンバーの写真は編集できません" }, 403);
+  }
 
   await db
     .update(photos)
     .set({
-      caption: body.caption !== undefined ? body.caption : existing.caption,
-      enabled: body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled,
+      caption: parsed.data.caption !== undefined ? parsed.data.caption : existing.caption,
+      enabled: parsed.data.enabled !== undefined ? (parsed.data.enabled ? 1 : 0) : existing.enabled,
     })
     .where(eq(photos.id, id))
     .run();
@@ -135,10 +149,18 @@ photoRoutes.patch("/:id", requireAuth({ allowUser: true }), async (c) => {
 
 photoRoutes.delete("/:id", requireAuth({ allowUser: true, apiScope: "photos:write" }), async (c) => {
   const id = c.req.param("id");
+  const principal = c.get("principal")!;
   const db = getDb(c.env.DB);
   const existing = await db.select().from(photos).where(eq(photos.id, id)).get();
   if (!existing) {
     return c.json({ error: "NotFound" }, 404);
+  }
+  if (
+    principal.kind === "user" &&
+    principal.user.role !== "admin" &&
+    existing.uploadedBy !== principal.user.name
+  ) {
+    return c.json({ error: "Forbidden", message: "他のメンバーの写真は削除できません" }, 403);
   }
 
   c.executionCtx.waitUntil(c.env.MEDIA_BUCKET.delete(existing.r2Key));

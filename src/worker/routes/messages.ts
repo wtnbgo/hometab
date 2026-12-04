@@ -69,14 +69,17 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
     return c.json({ error: "PayloadTooLarge", message: "送信データサイズが上限を超えています" }, 413);
   }
 
-  const defaultSenderName =
-    principal.kind === "user"
-      ? principal.user.name
-      : principal.kind === "apikey"
-        ? principal.apiKey.name
-        : "家族";
+  // M-8: ユーザー送信時は本人名＆source="app" をサーバ側で強制、APIキー送信時は外部連携であることを明示
   const senderUserId = principal.kind === "user" ? principal.user.id : null;
-  const defaultSource = principal.kind === "apikey" ? "api" : "app";
+  const enforcedSource: "app" | "api" = principal.kind === "apikey" ? "api" : "app";
+  const resolveSenderName = (requested?: string | null): string => {
+    if (principal.kind === "user") return principal.user.name;
+    if (principal.kind === "apikey") {
+      const base = requested?.trim() || principal.apiKey.name;
+      return `【外部】${base}`.slice(0, 60);
+    }
+    return "家族";
+  };
 
   if (contentType.includes("multipart/form-data")) {
     const form = await c.req.formData().catch(() => null);
@@ -87,7 +90,6 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
     const senderNameField = form.get("senderName");
     const durationField = form.get("durationSec");
     const fallbackTranscriptField = form.get("transcript");
-    const sourceField = form.get("source");
 
     if (!(audioField instanceof File)) {
       return c.json({ error: "ValidationError", message: "音声ファイル (audio) が必要です" }, 400);
@@ -119,21 +121,14 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
     const fallbackText = typeof fallbackTranscriptField === "string" ? fallbackTranscriptField : null;
     const transcription = await transcribeAudio(c.env, audioBuffer, fallbackText);
 
-    const senderName =
-      typeof senderNameField === "string" && senderNameField.trim().length > 0
-        ? senderNameField.trim().slice(0, 60)
-        : defaultSenderName;
+    const senderName = resolveSenderName(typeof senderNameField === "string" ? senderNameField : null);
     const durationNum = typeof durationField === "string" ? Number(durationField) : null;
-    const source =
-      typeof sourceField === "string" && ["app", "api", "line", "discord", "slack"].includes(sourceField)
-        ? sourceField
-        : defaultSource;
 
     const record = {
       id: msgId,
       senderUserId,
       senderName,
-      source,
+      source: enforcedSource,
       type: "audio",
       audioR2Key: r2Key,
       audioMime: detected.mime,
@@ -172,8 +167,8 @@ messageRoutes.post("/", requireAuth({ allowUser: true, apiScope: "messages:write
   const record = {
     id: msgId,
     senderUserId,
-    senderName: parsed.data.senderName?.trim() || defaultSenderName,
-    source: parsed.data.source ?? defaultSource,
+    senderName: resolveSenderName(parsed.data.senderName),
+    source: enforcedSource,
     type: "text",
     audioR2Key: null,
     audioMime: null,
@@ -239,11 +234,21 @@ messageRoutes.post("/:id/read", requireAuth({ allowDevice: true, allowUser: true
 
 messageRoutes.delete("/:id", requireAuth({ allowUser: true, apiScope: "messages:write" }), async (c) => {
   const id = c.req.param("id");
+  const principal = c.get("principal")!;
   const db = getDb(c.env.DB);
 
   const existing = await db.select().from(messages).where(eq(messages.id, id)).get();
   if (!existing) {
     return c.json({ error: "NotFound" }, 404);
+  }
+
+  // L-1: 一般家族は自分の伝言のみ削除可能（管理者は全件削除可）
+  if (
+    principal.kind === "user" &&
+    principal.user.role !== "admin" &&
+    existing.senderUserId !== principal.user.id
+  ) {
+    return c.json({ error: "Forbidden", message: "他のメンバーの伝言は削除できません" }, 403);
   }
 
   if (existing.audioR2Key) {

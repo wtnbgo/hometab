@@ -31,7 +31,7 @@ npx wrangler r2 bucket create hometab-media
 # 必須：32文字以上のランダムな暗号化シークレット（openssl rand -hex 32 等で生成）
 npx wrangler secret put APP_SECRET
 
-# 推奨：公開直後の第三者による初期セットアップ乗っ取りを防止する一時トークン
+# 必須：本番環境での初期セットアップ乗っ取りを防止する一時トークン（未設定時は /api/v1/setup が 503 で停止）
 npx wrangler secret put SETUP_TOKEN
 ```
 

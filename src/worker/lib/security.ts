@@ -97,8 +97,23 @@ export function detectSafeAudioFormat(
   return null;
 }
 
+function isPrivateIpv4(a: number, b: number, c: number): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  );
+}
+
 /**
- * プライベートIP / ループバック / 危険なホスト名かどうかを判定（SSRF 対策）
+ * プライベートIP / ループバック / 危険なホスト名かどうかを判定（SSRF 対策・L-5 強化）
  */
 function isPrivateOrBlockedHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -115,22 +130,34 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
   // IPv4 check
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127)
-    ) {
-      return true;
-    }
+    return isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]));
   }
 
-  // IPv6 loopback / unique local / link-local
-  if (h === "::1" || h === "::" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) {
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
+  if (h.startsWith("::ffff:")) {
+    const tail = h.slice(7);
+    const mappedDot = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(tail);
+    if (mappedDot) {
+      return isPrivateIpv4(Number(mappedDot[1]), Number(mappedDot[2]), Number(mappedDot[3]));
+    }
+    const mappedHex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateIpv4((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
+    }
+    return true;
+  }
+
+  // IPv6 loopback / unspecified / unique local / link-local / multicast
+  if (
+    h === "::1" ||
+    h === "::" ||
+    h.startsWith("fc") ||
+    h.startsWith("fd") ||
+    h.startsWith("fe80:") ||
+    h.startsWith("ff")
+  ) {
     return true;
   }
 
@@ -266,8 +293,21 @@ export async function fetchSafeExternal(
  */
 const PROCESS_EPHEMERAL_KEY = `${crypto.randomUUID()}-${crypto.randomUUID()}`;
 
+export function isLocalRequestUrl(requestUrl: string): boolean {
+  try {
+    const host = new URL(requestUrl).hostname;
+    return host === "localhost" || host === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
 async function hmacSignMedia(secret: string, r2Key: string, exp: number): Promise<string> {
-  const keyMaterial = secret.trim() || PROCESS_EPHEMERAL_KEY;
+  const trimmed = secret.trim();
+  const keyMaterial =
+    trimmed.length >= 32 && !trimmed.toUpperCase().startsWith("REPLACE_WITH")
+      ? trimmed
+      : PROCESS_EPHEMERAL_KEY;
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(`media-sig:${keyMaterial}`),

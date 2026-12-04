@@ -43,26 +43,38 @@ deviceRoutes.post("/pairing-codes", requireAuth({ adminOnly: true }), async (c) 
   const createdBy = principal.kind === "user" ? principal.user.id : null;
   const db = getDb(c.env.DB);
   const now = new Date();
-  const code = generatePairingCode();
   const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
 
-  await db.insert(pairingCodes).values({
-    code,
-    deviceName: parsed.data.deviceName,
-    createdBy,
-    expiresAt,
-    createdAt: now.toISOString(),
-  });
+  // L-10: 使用済み・期限切れコードとの主キー衝突を回避するため最大5回リトライ
+  let code = "";
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = generatePairingCode();
+    try {
+      await db.insert(pairingCodes).values({
+        code: candidate,
+        deviceName: parsed.data.deviceName,
+        createdBy,
+        expiresAt,
+        createdAt: now.toISOString(),
+      });
+      code = candidate;
+      break;
+    } catch {
+      // 主キー衝突時は再生成
+    }
+  }
+  if (!code) {
+    return c.json({ error: "CodeGenerationFailed", message: "ペアリングコードの発行に失敗しました" }, 500);
+  }
 
   return c.json({ code, deviceName: parsed.data.deviceName, expiresAt }, 201);
 });
 
-// タブレット端末: 6桁コードでペアリング（H-6 レート制限 + M-3 原子的1回限り消費）
+// タブレット端末: 6桁コードでペアリング（H-6 IP別レート制限 + M-3 原子的1回限り消費）
 deviceRoutes.post("/pair", async (c) => {
   const clientIp = c.req.header("cf-connecting-ip") ?? "unknown";
   const ipLimit = await checkRateLimit(c.env, `pair:ip:${clientIp}`, 5, 600);
-  const globalLimit = await checkRateLimit(c.env, "pair:global", 20, 600);
-  if (!ipLimit.allowed || !globalLimit.allowed) {
+  if (!ipLimit.allowed) {
     return c.json(
       { error: "TooManyRequests", message: "ペアリング試行回数が上限に達しました。しばらくお待ちください。" },
       429

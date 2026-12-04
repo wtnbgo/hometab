@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { and, asc, desc, eq, gte } from "drizzle-orm";
-import { getLocalDateString } from "@shared/kiosk";
+import { getLocalDateString, getLocalStartOfDayUtcIso } from "@shared/kiosk";
 import type { CheckinRecord, DashboardPayload, DeviceSummary } from "@shared/types";
 import type { AppBindings } from "../env";
 import { calendarEvents, checkins, devices, getDb, householdSettings, messages, photos, users } from "../db";
@@ -65,8 +65,8 @@ dashboardRoutes.get("/", requireAuth({ allowDevice: true, allowUser: true, apiSc
     };
   }
 
-  // 今日以降の予定を取得
-  const startOfToday = `${todayStr}T00:00:00`;
+  // M-7: 家庭タイムゾーンの当日 00:00:00 (UTC ISO) 以降の予定を取得（JST 9時前の予定落ちを防止）
+  const startOfToday = getLocalStartOfDayUtcIso(now, tz);
 
   const [weather, eventRows, messageRows, photoRows, contactRows] = await Promise.all([
     fetchWeather(household.locationName, household.lat, household.lon, tz),

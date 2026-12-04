@@ -14,9 +14,12 @@ interface VideoCallModalProps {
   activeCall: ActiveCallState | null;
   selfKind: "device" | "user";
   sendRealtime: (payload: Record<string, unknown>) => boolean;
-  incomingSignal: RealtimeEvent | null;
+  /** M-3: useState バッチによる ICE 取りこぼしを防ぐため同期ハンドラを ref 経由で登録 */
+  signalHandlerRef: React.MutableRefObject<((event: RealtimeEvent) => void) | null>;
   onClose: (reason?: string) => void;
 }
+
+const RING_TIMEOUT_MS = 75_000;
 
 /**
  * Web Audio API で優しいチャイム音を鳴らす（外部音声ファイル不要）
@@ -25,7 +28,9 @@ function playGentleRingTone(): () => void {
   let timer: number | null = null;
   let ctx: AudioContext | null = null;
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     ctx = new AudioCtx();
     const chime = () => {
       if (!ctx) return;
@@ -62,7 +67,7 @@ export function VideoCallModal({
   activeCall,
   selfKind,
   sendRealtime,
-  incomingSignal,
+  signalHandlerRef,
   onClose,
 }: VideoCallModalProps) {
   const [phase, setPhase] = useState<"ringing" | "connecting" | "connected">("ringing");
@@ -74,6 +79,7 @@ export function VideoCallModal({
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const pcInitPromiseRef = useRef<Promise<RTCPeerConnection | null> | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   // C-1: 明示的承認フラグ（着信側は応答操作または正当な自動応答成立まで false を維持）
@@ -92,6 +98,7 @@ export function VideoCallModal({
     : "";
 
   const cleanupMedia = useCallback(() => {
+    pcInitPromiseRef.current = null;
     pcRef.current?.close();
     pcRef.current = null;
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -99,55 +106,89 @@ export function VideoCallModal({
     pendingIceRef.current = [];
   }, []);
 
+  const handleHangup = useCallback(
+    async (status: "ended" | "rejected" | "missed" = "ended", closeMessage?: string) => {
+      if (activeCall) {
+        sendRealtime({
+          type: status === "rejected" ? "call:reject" : "call:hangup",
+          callId: activeCall.session.callId,
+        });
+        await apiFetch(`/api/v1/calls/${activeCall.session.callId}/end`, {
+          method: "POST",
+          useDeviceToken: selfKind === "device",
+          body: JSON.stringify({ status }),
+        }).catch(() => undefined);
+      }
+      cleanupMedia();
+      onClose(closeMessage);
+    },
+    [activeCall, cleanupMedia, onClose, selfKind, sendRealtime]
+  );
+
+  // M-3: 進行中の初期化 Promise を共有し、PeerConnection / MediaStream の二重生成を防止
   const ensurePeerConnection = useCallback(async () => {
     if (!activeCall) return null;
     if (pcRef.current) return pcRef.current;
+    if (pcInitPromiseRef.current) return pcInitPromiseRef.current;
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: true,
-    });
-    localStreamRef.current = stream;
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = stream;
-    }
-
-    const pc = new RTCPeerConnection({
-      iceServers: activeCall.session.iceServers as RTCIceServer[],
-    });
-    pcRef.current = pc;
-
-    stream.getTracks().forEach((track) => pc.addTrack(track, stream));
-
-    pc.ontrack = (ev) => {
-      if (remoteVideoRef.current && ev.streams[0]) {
-        remoteVideoRef.current.srcObject = ev.streams[0];
+    const initPromise = (async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: true,
+      });
+      localStreamRef.current = stream;
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
       }
-      setPhase("connected");
-    };
 
-    pc.onicecandidate = (ev) => {
-      if (ev.candidate && peerTarget) {
-        sendRealtime({
-          type: "call:signal",
-          callId: activeCall.session.callId,
-          targetKind: peerTarget.kind,
-          targetId: peerTarget.id,
-          signal: { kind: "ice", candidate: ev.candidate.toJSON() },
-        });
-      }
-    };
+      const pc = new RTCPeerConnection({
+        iceServers: activeCall.session.iceServers as RTCIceServer[],
+      });
+      pcRef.current = pc;
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") {
+      stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+
+      pc.ontrack = (ev) => {
+        if (remoteVideoRef.current && ev.streams[0]) {
+          remoteVideoRef.current.srcObject = ev.streams[0];
+        }
         setPhase("connected");
-      } else if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        cleanupMedia();
-      }
-    };
+      };
 
-    return pc;
-  }, [activeCall, cleanupMedia, peerTarget, sendRealtime]);
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && peerTarget) {
+          sendRealtime({
+            type: "call:signal",
+            callId: activeCall.session.callId,
+            targetKind: peerTarget.kind,
+            targetId: peerTarget.id,
+            signal: { kind: "ice", candidate: ev.candidate.toJSON() },
+          });
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "connected") {
+          setPhase("connected");
+        } else if (pc.connectionState === "failed") {
+          // M-2: 接続失敗時に自動で画面を閉じてクリーンアップ
+          void handleHangup("ended", "通話接続に失敗しました");
+        } else if (pc.connectionState === "closed") {
+          cleanupMedia();
+        }
+      };
+
+      return pc;
+    })();
+
+    pcInitPromiseRef.current = initPromise;
+    try {
+      return await initPromise;
+    } catch (err) {
+      pcInitPromiseRef.current = null;
+      throw err;
+    }
+  }, [activeCall, cleanupMedia, handleHangup, peerTarget, sendRealtime]);
 
   const startOffer = useCallback(async () => {
     if (!activeCall || !peerTarget) return;
@@ -186,26 +227,7 @@ export function VideoCallModal({
     }
   }, [activeCall, ensurePeerConnection, sendRealtime]);
 
-  const handleHangup = useCallback(
-    async (status = "ended") => {
-      if (activeCall) {
-        sendRealtime({
-          type: status === "rejected" ? "call:reject" : "call:hangup",
-          callId: activeCall.session.callId,
-        });
-        await apiFetch(`/api/v1/calls/${activeCall.session.callId}/end`, {
-          method: "POST",
-          useDeviceToken: selfKind === "device",
-          body: JSON.stringify({ status }),
-        }).catch(() => undefined);
-      }
-      cleanupMedia();
-      onClose();
-    },
-    [activeCall, cleanupMedia, onClose, selfKind, sendRealtime]
-  );
-
-  // 初期化 & 着信音制御
+  // 初期化・自動応答カウントダウン・呼び出しタイムアウト
   useEffect(() => {
     if (!activeCall) {
       approvedRef.current = false;
@@ -216,19 +238,16 @@ export function VideoCallModal({
       return;
     }
 
-    // C-1: 発信側のみ即時承認、着信側は明示応答または正当な自動応答まで未承認
     approvedRef.current = activeCall.direction === "outgoing";
     setPhase("ringing");
     setError(null);
 
-    // 発信側は即カメラプレビュー準備
     if (activeCall.direction === "outgoing") {
       void ensurePeerConnection().catch(() => {
         setError("カメラ・マイクの使用を許可してください");
       });
     }
 
-    // 信頼済み家族の自動応答（見守り通話）
     let autoTimer: number | null = null;
     if (activeCall.direction === "incoming" && activeCall.session.autoAnswer && selfKind === "device") {
       setAutoCountdown(3);
@@ -245,82 +264,102 @@ export function VideoCallModal({
       }, 1000);
     }
 
-    const stopRing = playGentleRingTone();
     return () => {
-      stopRing();
       if (autoTimer) window.clearInterval(autoTimer);
     };
   }, [activeCall?.session.callId]);
 
-  // 接続完了したら着信音やカウントダウン不要
+  // M-2: 呼び出し中 (phase === "ringing") の間だけチャイムを鳴らし、75秒で自動タイムアウト終了
   useEffect(() => {
-    if (!activeCall || !incomingSignal) return;
+    if (!activeCall || phase !== "ringing") return;
+    const stopRing = playGentleRingTone();
+    const timeoutId = window.setTimeout(() => {
+      void handleHangup("missed", "呼び出しがタイムアウトしました");
+    }, RING_TIMEOUT_MS);
 
-    if (incomingSignal.type === "call:accept" && incomingSignal.callId === activeCall.session.callId) {
-      if (activeCall.direction === "outgoing") {
-        void startOffer();
-      }
+    return () => {
+      stopRing();
+      window.clearTimeout(timeoutId);
+    };
+  }, [activeCall, phase, handleHangup]);
+
+  // M-3: 全 WebRTC シグナルを ref 経由で同期キュー処理（ICE 候補取りこぼしゼロ）
+  useEffect(() => {
+    if (!activeCall) {
+      signalHandlerRef.current = null;
       return;
     }
 
-    if (
-      (incomingSignal.type === "call:reject" || incomingSignal.type === "call:hangup") &&
-      incomingSignal.callId === activeCall.session.callId
-    ) {
-      cleanupMedia();
-      onClose(incomingSignal.type === "call:reject" ? "相手が通話に出られませんでした" : "通話が終了しました");
-      return;
-    }
-
-    if (incomingSignal.type === "call:signal" && incomingSignal.callId === activeCall.session.callId) {
-      // C-1: 着信者が明示承認する前の offer / ICE は完全に無視し、絶対に getUserMedia() を呼ばない
-      if (!approvedRef.current) {
+    signalHandlerRef.current = (event: RealtimeEvent) => {
+      if (event.type === "call:accept" && event.callId === activeCall.session.callId) {
+        if (activeCall.direction === "outgoing") {
+          void startOffer();
+        }
         return;
       }
-      void (async () => {
-        try {
-          const pc = await ensurePeerConnection();
-          if (!pc) return;
-          const sig = incomingSignal.signal;
 
-          if (sig.kind === "offer") {
-            setPhase("connecting");
-            await pc.setRemoteDescription({ type: "offer", sdp: sig.sdp });
-            for (const c of pendingIceRef.current) {
-              await pc.addIceCandidate(c).catch(() => undefined);
+      if (
+        (event.type === "call:reject" || event.type === "call:hangup") &&
+        event.callId === activeCall.session.callId
+      ) {
+        cleanupMedia();
+        onClose(event.type === "call:reject" ? "相手が通話に出られませんでした" : "通話が終了しました");
+        return;
+      }
+
+      if (event.type === "call:signal" && event.callId === activeCall.session.callId) {
+        // C-1: 着信者が明示承認する前の offer / ICE は完全に無視
+        if (!approvedRef.current) return;
+
+        void (async () => {
+          try {
+            const pc = await ensurePeerConnection();
+            if (!pc) return;
+            const sig = event.signal;
+
+            if (sig.kind === "offer") {
+              setPhase("connecting");
+              await pc.setRemoteDescription({ type: "offer", sdp: sig.sdp });
+              for (const c of pendingIceRef.current) {
+                await pc.addIceCandidate(c).catch(() => undefined);
+              }
+              pendingIceRef.current = [];
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              if (peerTarget) {
+                sendRealtime({
+                  type: "call:signal",
+                  callId: activeCall.session.callId,
+                  targetKind: peerTarget.kind,
+                  targetId: peerTarget.id,
+                  signal: { kind: "answer", sdp: answer.sdp ?? "" },
+                });
+              }
+            } else if (sig.kind === "answer") {
+              await pc.setRemoteDescription({ type: "answer", sdp: sig.sdp });
+              for (const c of pendingIceRef.current) {
+                await pc.addIceCandidate(c).catch(() => undefined);
+              }
+              pendingIceRef.current = [];
+            } else if (sig.kind === "ice") {
+              const candidate = sig.candidate as RTCIceCandidateInit;
+              if (pc.remoteDescription) {
+                await pc.addIceCandidate(candidate).catch(() => undefined);
+              } else {
+                pendingIceRef.current.push(candidate);
+              }
             }
-            pendingIceRef.current = [];
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            if (peerTarget) {
-              sendRealtime({
-                type: "call:signal",
-                callId: activeCall.session.callId,
-                targetKind: peerTarget.kind,
-                targetId: peerTarget.id,
-                signal: { kind: "answer", sdp: answer.sdp ?? "" },
-              });
-            }
-          } else if (sig.kind === "answer") {
-            await pc.setRemoteDescription({ type: "answer", sdp: sig.sdp });
-            for (const c of pendingIceRef.current) {
-              await pc.addIceCandidate(c).catch(() => undefined);
-            }
-            pendingIceRef.current = [];
-          } else if (sig.kind === "ice") {
-            const candidate = sig.candidate as RTCIceCandidateInit;
-            if (pc.remoteDescription) {
-              await pc.addIceCandidate(candidate).catch(() => undefined);
-            } else {
-              pendingIceRef.current.push(candidate);
-            }
+          } catch {
+            // ignore transient signaling errors
           }
-        } catch {
-          // ignore transient signaling errors
-        }
-      })();
-    }
-  }, [incomingSignal]);
+        })();
+      }
+    };
+
+    return () => {
+      signalHandlerRef.current = null;
+    };
+  }, [activeCall, cleanupMedia, ensurePeerConnection, onClose, peerTarget, sendRealtime, signalHandlerRef, startOffer]);
 
   useEffect(() => {
     return () => cleanupMedia();
@@ -342,7 +381,6 @@ export function VideoCallModal({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-white">
-      {/* 相手映像（フルスクリーン） */}
       <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-900">
         <video
           ref={remoteVideoRef}
@@ -351,7 +389,6 @@ export function VideoCallModal({
           className={`h-full w-full object-cover ${phase === "connected" ? "opacity-100" : "opacity-25"}`}
         />
 
-        {/* 呼び出し中・着信中オーバーレイ */}
         {phase !== "connected" && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/70 p-6 text-center">
             <div className="animate-soft-pulse flex h-28 w-28 items-center justify-center rounded-full bg-emerald-500/20 text-5xl font-bold text-emerald-300 ring-4 ring-emerald-400/50">
@@ -374,7 +411,6 @@ export function VideoCallModal({
           </div>
         )}
 
-        {/* 自分の映像ワイプ */}
         <video
           ref={localVideoRef}
           autoPlay
@@ -384,7 +420,6 @@ export function VideoCallModal({
         />
       </div>
 
-      {/* 下部コントロール */}
       <div className="flex items-center justify-center gap-5 bg-slate-950/95 px-6 py-6">
         {activeCall.direction === "incoming" && phase === "ringing" ? (
           <>

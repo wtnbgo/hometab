@@ -77,6 +77,14 @@ adminRoutes.patch("/users/:id", async (c) => {
   const existing = await db.select().from(users).where(eq(users.id, id)).get();
   if (!existing) return c.json({ error: "NotFound" }, 404);
 
+  // L-2: 最後の管理者が family へ降格して管理者不在になるのを防止
+  if (existing.role === "admin" && body.role === "family") {
+    const admins = await db.select({ id: users.id }).from(users).where(eq(users.role, "admin")).all();
+    if (admins.length <= 1) {
+      return c.json({ error: "LastAdmin", message: "最後の管理者は降格できません" }, 400);
+    }
+  }
+
   await db
     .update(users)
     .set({

@@ -17,16 +17,23 @@ import { pushRoutes } from "./routes/push";
 import { integrationAdminRoutes, integrationPublicRoutes } from "./routes/integrations";
 import { webhookRoutes } from "./routes/webhooks";
 import { syncGoogleCalendar, syncGoogleDrivePhotos } from "./lib/integrations/google";
+import { dispatchChatNotifications } from "./lib/integrations/chat";
+import { sendWebPushToUser } from "./lib/webpush";
 import { broadcastEvent, consumeWsTicket } from "./lib/realtime";
 import { buildOpenApiSpec, renderApiDocsHtml } from "./openapi";
+import { checkins, devices, getDb, householdSettings } from "./db";
+import { parseDeviceSettings } from "./routes/devices";
+import { getLocalDateString, getLocalHourInZone } from "@shared/kiosk";
+import { and, eq } from "drizzle-orm";
 
 export { RoomHub } from "./durable/room-hub";
 
 const app = new Hono<AppBindings>();
 
-// L-3: 全 Worker レスポンスへの防御ヘッダ付与
+// L-3 / L-7: 全 HTTP レスポンスへの防御ヘッダ付与（WebSocket 101 応答は触らない）
 app.use("*", async (c, next) => {
   await next();
+  if (c.res.status === 101) return;
   c.header("X-Content-Type-Options", "nosniff");
   c.header("X-Frame-Options", "DENY");
   c.header("Referrer-Policy", "no-referrer");
@@ -137,6 +144,76 @@ export default {
           }
         } catch {
           // ignore scheduled sync failure
+        }
+
+        // M-9: 見守りアラート（朝のおはよう未チェックイン期限超過 / 端末30分以上オフライン検知、1日1回制限）
+        try {
+          const db = getDb(env.DB);
+          const household = await db
+            .select()
+            .from(householdSettings)
+            .where(eq(householdSettings.id, "default"))
+            .get();
+          if (household) {
+            const tz = household.timezone || env.TIMEZONE || "Asia/Tokyo";
+            const now = new Date();
+            const todayStr = getLocalDateString(now, tz);
+            const currentHour = getLocalHourInZone(now, tz);
+            const deviceRows = await db.select().from(devices).all();
+
+            for (const dev of deviceRows) {
+              const cfg = parseDeviceSettings(dev.settingsJson);
+
+              // 1) 朝のおはよう期限超過アラート
+              if (cfg.morningCheckinEnabled && currentHour >= cfg.morningEndHour) {
+                const ch = await db
+                  .select()
+                  .from(checkins)
+                  .where(and(eq(checkins.deviceId, dev.id), eq(checkins.checkinDate, todayStr)))
+                  .get();
+                if (!ch) {
+                  const alertId = `missed-checkin:${dev.id}:${todayStr}`;
+                  const inserted = await env.DB.prepare(
+                    `INSERT OR IGNORE INTO webhook_events (provider, event_id, created_at) VALUES ('alert', ?, ?)`
+                  )
+                    .bind(alertId, now.toISOString())
+                    .run();
+                  if ((inserted.meta?.changes ?? 0) === 1) {
+                    const title = `⚠️ ${dev.name} の本日「おはよう！」が未確認です`;
+                    const body = `${cfg.morningEndHour}時を過ぎてもチェックインがありません。様子を確認してください。`;
+                    await Promise.all([
+                      sendWebPushToUser(env, null, { title, body, url: "/family" }),
+                      dispatchChatNotifications(env, "checkin", title, body),
+                    ]);
+                  }
+                }
+              }
+
+              // 2) 端末 30分以上オフラインアラート
+              if (dev.lastSeenAt && now.getTime() - new Date(dev.lastSeenAt).getTime() > 30 * 60 * 1000) {
+                const alertId = `offline:${dev.id}:${todayStr}`;
+                const inserted = await env.DB.prepare(
+                  `INSERT OR IGNORE INTO webhook_events (provider, event_id, created_at) VALUES ('alert', ?, ?)`
+                )
+                  .bind(alertId, now.toISOString())
+                  .run();
+                if ((inserted.meta?.changes ?? 0) === 1) {
+                  const title = `⚠️ ${dev.name} がオフラインです`;
+                  const body = "30分以上タブレットと通信できていません。電源や Wi-Fi を確認してください。";
+                  await Promise.all([
+                    sendWebPushToUser(env, null, { title, body, url: "/family" }),
+                    dispatchChatNotifications(env, "checkin", title, body),
+                  ]);
+                }
+              }
+            }
+          }
+
+          // L-4: 7日以上前の古い重複排除イベントレコードを自動掃除
+          const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+          await env.DB.prepare(`DELETE FROM webhook_events WHERE created_at < ?`).bind(cutoff).run();
+        } catch {
+          // ignore alert errors
         }
       })()
     );

@@ -98,7 +98,8 @@ export async function checkRateLimit(
   env: Env,
   key: string,
   limit: number,
-  windowSec: number
+  windowSec: number,
+  failClosed = true
 ): Promise<{ allowed: boolean; retryAfterSec?: number }> {
   try {
     const res = await getHubStub(env).fetch("https://room-hub/ratelimit/check", {
@@ -106,8 +107,12 @@ export async function checkRateLimit(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ key, limit, windowSec }),
     });
+    if (!res.ok) {
+      return { allowed: !failClosed, retryAfterSec: 60 };
+    }
     return (await res.json()) as { allowed: boolean; retryAfterSec?: number };
   } catch {
-    return { allowed: true };
+    // M-1: セキュリティ用途（login / pair / invite / setup）は失敗時に拒否側へ倒す
+    return { allowed: !failClosed, retryAfterSec: 60 };
   }
 }

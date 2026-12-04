@@ -69,7 +69,11 @@ export const ClaimPairingCodeSchema = z.object({
 export const CreateTextMessageSchema = z.object({
   text: z.string().min(1).max(2000),
   senderName: z.string().min(1).max(60).optional(),
-  source: z.enum(["app", "api", "line", "discord", "slack"]).optional(),
+});
+
+export const UpdatePhotoSchema = z.object({
+  caption: z.string().max(120).nullable().optional(),
+  enabled: z.boolean().optional(),
 });
 
 export const CreateCalendarEventSchema = z.object({
@@ -88,12 +92,29 @@ export const CreateApiKeySchema = z.object({
   scopes: z.array(z.enum(API_SCOPES)).min(1),
 });
 
+function isValidTimeZone(tz: string): boolean {
+  if (tz === "UTC") return true;
+  if (typeof Intl.supportedValuesOf === "function") {
+    try {
+      return Intl.supportedValuesOf("timeZone").includes(tz);
+    } catch {
+      // fallback
+    }
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return tz.includes("/");
+  } catch {
+    return false;
+  }
+}
+
 export const UpdateHouseholdSchema = z.object({
   householdName: z.string().min(1).max(80).optional(),
   locationName: z.string().min(1).max(80).optional(),
   lat: z.number().min(-90).max(90).optional(),
   lon: z.number().min(-180).max(180).optional(),
-  timezone: z.string().min(1).max(60).optional(),
+  timezone: z.string().min(1).max(60).refine(isValidTimeZone, "有効な IANA タイムゾーン（例: Asia/Tokyo）を指定してください").optional(),
 });
 
 export const CreateCheckinSchema = z.object({

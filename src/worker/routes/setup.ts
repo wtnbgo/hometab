@@ -12,6 +12,7 @@ import {
 } from "../lib/crypto";
 import { setSessionCookie } from "../lib/auth";
 import { checkRateLimit } from "../lib/realtime";
+import { isLocalRequestUrl } from "../lib/security";
 
 export const setupRoutes = new Hono<AppBindings>();
 
@@ -22,10 +23,13 @@ setupRoutes.get("/status", async (c) => {
     .from(householdSettings)
     .where(eq(householdSettings.id, "default"))
     .get();
+  const isLocal = isLocalRequestUrl(c.req.url);
+  const hasSetupToken = Boolean(c.env.SETUP_TOKEN?.trim());
   return c.json({
     initialized: Boolean(household),
     householdName: household?.householdName ?? null,
-    requiresSetupToken: Boolean(c.env.SETUP_TOKEN?.trim()),
+    requiresSetupToken: !isLocal || hasSetupToken,
+    setupBlocked: !household && !isLocal && !hasSetupToken,
   });
 });
 
@@ -34,6 +38,19 @@ setupRoutes.post("/", async (c) => {
   const rl = await checkRateLimit(c.env, `setup:${clientIp}`, 10, 600);
   if (!rl.allowed) {
     return c.json({ error: "TooManyRequests", message: "しばらく時間をおいて再度お試しください" }, 429);
+  }
+
+  // H-1: 本番（localhost 以外）で SETUP_TOKEN 未設定なら fail-closed で拒否
+  const isLocal = isLocalRequestUrl(c.req.url);
+  const requiredToken = c.env.SETUP_TOKEN?.trim();
+  if (!isLocal && !requiredToken) {
+    return c.json(
+      {
+        error: "SetupDisabled",
+        message: "本番環境では wrangler secret put SETUP_TOKEN を設定してからセットアップしてください",
+      },
+      503
+    );
   }
 
   const db = getDb(c.env.DB);
@@ -53,8 +70,7 @@ setupRoutes.post("/", async (c) => {
     return c.json({ error: "ValidationError", details: parsed.error.flatten() }, 400);
   }
 
-  // H-4: 環境変数 SETUP_TOKEN が設定されている場合は必須検証
-  const requiredToken = c.env.SETUP_TOKEN?.trim();
+  // H-1 / H-4: SETUP_TOKEN が設定されている場合は必須検証
   if (requiredToken) {
     const provided = parsed.data.setupToken?.trim() ?? "";
     if (!provided || !timingSafeEqualStr(requiredToken, provided)) {

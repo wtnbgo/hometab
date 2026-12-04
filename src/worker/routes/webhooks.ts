@@ -323,10 +323,11 @@ webhookRoutes.post("/discord", async (c) => {
     if (!isNew) return c.json({ ok: true, duplicate: true });
   }
 
+  // M-8: Discord からの送信であることが高齢者にも判別できるよう接頭辞を付与
   const senderName =
     typeof body?.senderName === "string" && body.senderName.trim()
-      ? body.senderName.trim()
-      : "Discordからの伝言";
+      ? `【Discord】${body.senderName.trim()}`.slice(0, 60)
+      : "【Discord】伝言";
 
   const item = await saveInboundTextMessage(c.env, "discord", senderName, text);
   return c.json({ ok: true, message: item }, 201);
