@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { generatePairingCode, hashPassword, sha256Hex, verifyPassword } from "@worker/lib/crypto";
+import {
+  generatePairingCode,
+  generatePkcePair,
+  hashPassword,
+  sha256Hex,
+  verifyPassword,
+} from "@worker/lib/crypto";
 
 describe("crypto utilities", () => {
   it("PBKDF2 パスワードハッシュと検証が正しく動作する", async () => {
@@ -19,5 +25,14 @@ describe("crypto utilities", () => {
     for (let i = 0; i < 20; i++) {
       expect(generatePairingCode()).toMatch(/^\d{6}$/);
     }
+  });
+
+  it("OAuth 2.0 PKCE (S256) の verifier / challenge ペアを RFC 7636 準拠で生成する", async () => {
+    const { codeVerifier, codeChallenge } = await generatePkcePair();
+    expect(codeVerifier.length).toBeGreaterThanOrEqual(43);
+    expect(codeVerifier.length).toBeLessThanOrEqual(128);
+    expect(codeVerifier).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(codeChallenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(codeChallenge).not.toBe(codeVerifier);
   });
 });

@@ -42,20 +42,25 @@ export async function exchangeGoogleAuthCode(
   clientId: string,
   clientSecret: string,
   code: string,
-  redirectUri: string
+  redirectUri: string,
+  codeVerifier?: string | null
 ): Promise<{ refreshToken: string | null; accessToken: string }> {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    code,
+    redirect_uri: redirectUri,
+    grant_type: "authorization_code",
+  });
+  if (codeVerifier) {
+    params.set("code_verifier", codeVerifier);
+  }
   const res = await fetchSafeExternal(
     "https://oauth2.googleapis.com/token",
     {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        code,
-        redirect_uri: redirectUri,
-        grant_type: "authorization_code",
-      }),
+      body: params,
     },
     { allowedHosts: ["oauth2.googleapis.com"] },
     10_000

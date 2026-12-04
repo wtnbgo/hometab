@@ -157,6 +157,7 @@ export const oauthStates = sqliteTable("oauth_states", {
   stateHash: text("state_hash").primaryKey(),
   userId: text("user_id").notNull(),
   provider: text("provider").notNull(),
+  codeVerifier: text("code_verifier"),
   expiresAt: text("expires_at").notNull(),
   usedAt: text("used_at"),
   createdAt: text("created_at").notNull(),

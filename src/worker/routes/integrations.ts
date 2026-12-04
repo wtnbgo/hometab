@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { AppBindings } from "../env";
 import { getDb, oauthStates } from "../db";
-import { generateToken, sha256Hex } from "../lib/crypto";
+import { generatePkcePair, generateToken, sha256Hex } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
 import { validateExternalUrl } from "../lib/security";
 import {
@@ -379,6 +379,7 @@ integrationAdminRoutes.get("/google/oauth-url", async (c) => {
 
   const rawState = generateToken(32);
   const stateHash = await sha256Hex(rawState);
+  const { codeVerifier, codeChallenge } = await generatePkcePair();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
 
@@ -387,6 +388,7 @@ integrationAdminRoutes.get("/google/oauth-url", async (c) => {
     stateHash,
     userId: principal.user.id,
     provider: target,
+    codeVerifier,
     expiresAt,
     usedAt: null,
     createdAt: now.toISOString(),
@@ -407,11 +409,13 @@ integrationAdminRoutes.get("/google/oauth-url", async (c) => {
   authUrl.searchParams.set("prompt", "consent");
   authUrl.searchParams.set("scope", scope);
   authUrl.searchParams.set("state", rawState);
+  authUrl.searchParams.set("code_challenge", codeChallenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
 
   return c.json({ url: authUrl.toString() });
 });
 
-// H-3: Google OAuth 2.0 コールバック（管理者認証 + state 照合・原子的1回消費を必須化）
+// H-3: Google OAuth 2.0 コールバック（管理者認証 + state 照合・原子的1回消費 + PKCE S256）
 integrationPublicRoutes.get("/google/callback", async (c) => {
   const principal = c.get("principal");
   if (!principal || principal.kind !== "user" || principal.user.role !== "admin") {
@@ -435,10 +439,10 @@ integrationPublicRoutes.get("/google/callback", async (c) => {
        AND provider IN ('google_calendar', 'google_drive')
        AND used_at IS NULL
        AND expires_at > ?
-     RETURNING provider`
+     RETURNING provider, code_verifier`
   )
     .bind(nowIso, stateHash, principal.user.id, nowIso)
-    .first<{ provider: string }>();
+    .first<{ provider: string; code_verifier: string | null }>();
 
   if (!consumed || (consumed.provider !== "google_calendar" && consumed.provider !== "google_drive")) {
     return c.redirect("/admin?tab=integrations&error=oauth_state_mismatch");
@@ -457,7 +461,8 @@ integrationPublicRoutes.get("/google/callback", async (c) => {
       saved.config.clientId,
       saved.config.clientSecret,
       code,
-      redirectUri
+      redirectUri,
+      consumed.code_verifier
     );
     if (tokens.refreshToken) {
       await saveIntegration(c.env, provider, true, { refreshToken: tokens.refreshToken });
@@ -491,6 +496,7 @@ integrationAdminRoutes.get("/microsoft/oauth-url", async (c) => {
 
   const rawState = generateToken(32);
   const stateHash = await sha256Hex(rawState);
+  const { codeVerifier, codeChallenge } = await generatePkcePair();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
 
@@ -499,6 +505,7 @@ integrationAdminRoutes.get("/microsoft/oauth-url", async (c) => {
     stateHash,
     userId: principal.user.id,
     provider: target,
+    codeVerifier,
     expiresAt,
     usedAt: null,
     createdAt: now.toISOString(),
@@ -519,11 +526,13 @@ integrationAdminRoutes.get("/microsoft/oauth-url", async (c) => {
   authUrl.searchParams.set("prompt", "consent");
   authUrl.searchParams.set("scope", scope);
   authUrl.searchParams.set("state", rawState);
+  authUrl.searchParams.set("code_challenge", codeChallenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
 
   return c.json({ url: authUrl.toString() });
 });
 
-// Microsoft OAuth 2.0 コールバック（管理者認証 + state 原子的1回消費を必須化）
+// Microsoft OAuth 2.0 コールバック（管理者認証 + state 原子的1回消費 + PKCE S256）
 integrationPublicRoutes.get("/microsoft/callback", async (c) => {
   const principal = c.get("principal");
   if (!principal || principal.kind !== "user" || principal.user.role !== "admin") {
@@ -547,10 +556,10 @@ integrationPublicRoutes.get("/microsoft/callback", async (c) => {
        AND provider IN ('outlook_calendar', 'onedrive')
        AND used_at IS NULL
        AND expires_at > ?
-     RETURNING provider`
+     RETURNING provider, code_verifier`
   )
     .bind(nowIso, stateHash, principal.user.id, nowIso)
-    .first<{ provider: string }>();
+    .first<{ provider: string; code_verifier: string | null }>();
 
   if (!consumed || (consumed.provider !== "outlook_calendar" && consumed.provider !== "onedrive")) {
     return c.redirect("/admin?tab=integrations&error=oauth_state_mismatch");
@@ -575,7 +584,8 @@ integrationPublicRoutes.get("/microsoft/callback", async (c) => {
       saved.config.clientSecret,
       code,
       redirectUri,
-      scope
+      scope,
+      consumed.code_verifier
     );
     if (tokens.refreshToken) {
       await saveIntegration(c.env, provider, true, { refreshToken: tokens.refreshToken });

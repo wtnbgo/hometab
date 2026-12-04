@@ -25,9 +25,11 @@ setupRoutes.get("/status", async (c) => {
     .get();
   const isLocal = isLocalRequestUrl(c.req.url);
   const hasSetupToken = Boolean(c.env.SETUP_TOKEN?.trim());
+  const isAuthenticated = Boolean(c.get("principal"));
   return c.json({
     initialized: Boolean(household),
-    householdName: household?.householdName ?? null,
+    // 未認証アクセスでは家庭名（実名等を含み得る）を露出しない
+    householdName: isAuthenticated ? (household?.householdName ?? null) : null,
     language: household?.language === "en" ? "en" : "ja",
     requiresSetupToken: !isLocal || hasSetupToken,
     setupBlocked: !household && !isLocal && !hasSetupToken,

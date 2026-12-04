@@ -117,22 +117,27 @@ export async function exchangeMicrosoftAuthCode(
   clientSecret: string,
   code: string,
   redirectUri: string,
-  scope: string
+  scope: string,
+  codeVerifier?: string | null
 ): Promise<{ refreshToken: string | null; accessToken: string }> {
   const tenant = sanitizeTenantId(tenantId);
+  const params = new URLSearchParams({
+    client_id: clientId,
+    client_secret: clientSecret,
+    code,
+    redirect_uri: redirectUri,
+    grant_type: "authorization_code",
+    scope,
+  });
+  if (codeVerifier) {
+    params.set("code_verifier", codeVerifier);
+  }
   const res = await fetchSafeExternal(
     `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`,
     {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        code,
-        redirect_uri: redirectUri,
-        grant_type: "authorization_code",
-        scope,
-      }),
+      body: params,
     },
     { allowedHosts: ["login.microsoftonline.com"] },
     10_000

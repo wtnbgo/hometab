@@ -58,6 +58,26 @@ export function generatePairingCode(): string {
   return String(arr[0] % 1_000_000).padStart(6, "0");
 }
 
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+/**
+ * OAuth 2.0 PKCE (RFC 7636, S256) の code_verifier / code_challenge ペアを生成する
+ */
+export async function generatePkcePair(): Promise<{ codeVerifier: string; codeChallenge: string }> {
+  const bytes = new Uint8Array(48);
+  crypto.getRandomValues(bytes);
+  const codeVerifier = bytesToBase64Url(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier));
+  const codeChallenge = bytesToBase64Url(new Uint8Array(digest));
+  return { codeVerifier, codeChallenge };
+}
+
 export async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input);
   const digest = await crypto.subtle.digest("SHA-256", data);
