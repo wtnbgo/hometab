@@ -15,6 +15,13 @@ import {
   syncGoogleCalendar,
   syncGoogleDrivePhotos,
 } from "../lib/integrations/google";
+import {
+  exchangeMicrosoftAuthCode,
+  normalizeOneDriveFolderPath,
+  sanitizeTenantId,
+  syncOneDrivePhotos,
+  syncOutlookCalendar,
+} from "../lib/integrations/microsoft";
 import { dispatchChatNotifications } from "../lib/integrations/chat";
 import { broadcastEvent } from "../lib/realtime";
 
@@ -23,7 +30,9 @@ export const integrationPublicRoutes = new Hono<AppBindings>();
 
 const VALID_PROVIDERS: IntegrationProviderId[] = [
   "google_calendar",
+  "outlook_calendar",
   "google_drive",
+  "onedrive",
   "discord",
   "line",
   "slack",
@@ -40,9 +49,11 @@ integrationAdminRoutes.use("*", requireAuth({ adminOnly: true }));
 
 integrationAdminRoutes.get("/", async (c) => {
   const origin = new URL(c.req.url).origin;
-  const [gcal, gdrive, discord, line, slack] = await Promise.all([
+  const [gcal, outlook, gdrive, onedrive, discord, line, slack] = await Promise.all([
     getIntegration(c.env, "google_calendar"),
+    getIntegration(c.env, "outlook_calendar"),
     getIntegration(c.env, "google_drive"),
+    getIntegration(c.env, "onedrive"),
     getIntegration(c.env, "discord"),
     getIntegration(c.env, "line"),
     getIntegration(c.env, "slack"),
@@ -50,6 +61,7 @@ integrationAdminRoutes.get("/", async (c) => {
 
   return c.json({
     oauthCallbackUrl: `${origin}/api/v1/integrations/google/callback`,
+    microsoftOauthCallbackUrl: `${origin}/api/v1/integrations/microsoft/callback`,
     webhooks: {
       line: `${origin}/api/v1/webhooks/line`,
       slack: `${origin}/api/v1/webhooks/slack`,
@@ -67,6 +79,18 @@ integrationAdminRoutes.get("/", async (c) => {
           calendarId: gcal.config.calendarId ?? "primary",
         },
       },
+      outlook_calendar: {
+        enabled: outlook.enabled,
+        updatedAt: outlook.updatedAt,
+        hasOAuthToken: Boolean(outlook.config.refreshToken),
+        config: {
+          icalUrl: outlook.config.icalUrl ?? "",
+          tenantId: outlook.config.tenantId ?? "common",
+          clientId: outlook.config.clientId ?? "",
+          clientSecret: maskSecret(outlook.config.clientSecret),
+          calendarId: outlook.config.calendarId ?? "",
+        },
+      },
       google_drive: {
         enabled: gdrive.enabled,
         updatedAt: gdrive.updatedAt,
@@ -75,6 +99,17 @@ integrationAdminRoutes.get("/", async (c) => {
           clientId: gdrive.config.clientId ?? "",
           clientSecret: maskSecret(gdrive.config.clientSecret),
           folderId: gdrive.config.folderId ?? "",
+        },
+      },
+      onedrive: {
+        enabled: onedrive.enabled,
+        updatedAt: onedrive.updatedAt,
+        hasOAuthToken: Boolean(onedrive.config.refreshToken),
+        config: {
+          tenantId: onedrive.config.tenantId ?? "common",
+          clientId: onedrive.config.clientId ?? "",
+          clientSecret: maskSecret(onedrive.config.clientSecret),
+          folderPath: onedrive.config.folderPath ?? "/Pictures/HomeTab",
         },
       },
       discord: {
@@ -137,11 +172,17 @@ integrationAdminRoutes.put("/:provider", async (c) => {
   const cfg = body.config ?? {};
   try {
     if (
-      provider === "google_calendar" &&
+      (provider === "google_calendar" || provider === "outlook_calendar") &&
       typeof cfg.icalUrl === "string" &&
       cfg.icalUrl.trim().length > 0
     ) {
       validateExternalUrl(cfg.icalUrl);
+    }
+    if ((provider === "outlook_calendar" || provider === "onedrive") && typeof cfg.tenantId === "string") {
+      sanitizeTenantId(cfg.tenantId);
+    }
+    if (provider === "onedrive" && typeof cfg.folderPath === "string") {
+      normalizeOneDriveFolderPath(cfg.folderPath);
     }
     if (
       provider === "discord" &&
@@ -191,8 +232,20 @@ integrationAdminRoutes.post("/:provider/sync", async (c) => {
       return c.json({ ok: true, message: `${result.synced}件の予定を同期しました (${result.mode})`, result });
     }
 
+    if (provider === "outlook_calendar") {
+      const result = await syncOutlookCalendar(c.env);
+      c.executionCtx.waitUntil(broadcastEvent(c.env, { type: "calendar:changed" }));
+      return c.json({ ok: true, message: `${result.synced}件の予定を同期しました (${result.mode})`, result });
+    }
+
     if (provider === "google_drive") {
       const result = await syncGoogleDrivePhotos(c.env);
+      c.executionCtx.waitUntil(broadcastEvent(c.env, { type: "photos:changed" }));
+      return c.json({ ok: true, message: `${result.synced}枚の新しい写真を同期しました`, result });
+    }
+
+    if (provider === "onedrive") {
+      const result = await syncOneDrivePhotos(c.env);
       c.executionCtx.waitUntil(broadcastEvent(c.env, { type: "photos:changed" }));
       return c.json({ ok: true, message: `${result.synced}枚の新しい写真を同期しました`, result });
     }
@@ -303,6 +356,123 @@ integrationPublicRoutes.get("/google/callback", async (c) => {
       saved.config.clientSecret,
       code,
       redirectUri
+    );
+    if (tokens.refreshToken) {
+      await saveIntegration(c.env, provider, true, { refreshToken: tokens.refreshToken });
+    }
+    return c.redirect(`/admin?tab=integrations&connected=${provider}`);
+  } catch {
+    return c.redirect("/admin?tab=integrations&error=oauth_exchange_failed");
+  }
+});
+
+// Microsoft OAuth 2.0 認可 URL 生成（Outlook カレンダー / OneDrive 用・管理者セッション紐付き state 保存）
+integrationAdminRoutes.get("/microsoft/oauth-url", async (c) => {
+  const principal = c.get("principal")!;
+  if (principal.kind !== "user") return c.json({ error: "Forbidden" }, 403);
+
+  const target = c.req.query("target") === "onedrive" ? "onedrive" : "outlook_calendar";
+  const saved = await getIntegration(c.env, target);
+  if (!saved.config.clientId) {
+    return c.json(
+      { error: "NotConfigured", message: "先に Microsoft Client ID / Client Secret を保存してください" },
+      400
+    );
+  }
+
+  let tenant: string;
+  try {
+    tenant = sanitizeTenantId(saved.config.tenantId);
+  } catch (err) {
+    return c.json({ error: "InvalidTenant", message: err instanceof Error ? err.message : "Invalid Tenant ID" }, 400);
+  }
+
+  const rawState = generateToken(32);
+  const stateHash = await sha256Hex(rawState);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+
+  const db = getDb(c.env.DB);
+  await db.insert(oauthStates).values({
+    stateHash,
+    userId: principal.user.id,
+    provider: target,
+    expiresAt,
+    usedAt: null,
+    createdAt: now.toISOString(),
+  });
+
+  const origin = new URL(c.req.url).origin;
+  const redirectUri = `${origin}/api/v1/integrations/microsoft/callback`;
+  const scope =
+    target === "onedrive"
+      ? "offline_access Files.Read"
+      : "offline_access Calendars.ReadWrite";
+
+  const authUrl = new URL(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/authorize`);
+  authUrl.searchParams.set("client_id", saved.config.clientId);
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("response_mode", "query");
+  authUrl.searchParams.set("prompt", "consent");
+  authUrl.searchParams.set("scope", scope);
+  authUrl.searchParams.set("state", rawState);
+
+  return c.json({ url: authUrl.toString() });
+});
+
+// Microsoft OAuth 2.0 コールバック（管理者認証 + state 原子的1回消費を必須化）
+integrationPublicRoutes.get("/microsoft/callback", async (c) => {
+  const principal = c.get("principal");
+  if (!principal || principal.kind !== "user" || principal.user.role !== "admin") {
+    return c.json({ error: "Forbidden", message: "管理者セッションが必要です" }, 403);
+  }
+
+  const code = c.req.query("code");
+  const rawState = c.req.query("state");
+  if (!code || !rawState) {
+    return c.redirect("/admin?tab=integrations&error=oauth_invalid_state");
+  }
+
+  const stateHash = await sha256Hex(rawState);
+  const nowIso = new Date().toISOString();
+
+  const consumed = await c.env.DB.prepare(
+    `UPDATE oauth_states
+       SET used_at = ?
+     WHERE state_hash = ?
+       AND user_id = ?
+       AND used_at IS NULL
+       AND expires_at > ?
+     RETURNING provider`
+  )
+    .bind(nowIso, stateHash, principal.user.id, nowIso)
+    .first<{ provider: string }>();
+
+  if (!consumed || (consumed.provider !== "outlook_calendar" && consumed.provider !== "onedrive")) {
+    return c.redirect("/admin?tab=integrations&error=oauth_state_mismatch");
+  }
+
+  const provider = consumed.provider;
+  const saved = await getIntegration(c.env, provider);
+  if (!saved.config.clientId || !saved.config.clientSecret) {
+    return c.redirect("/admin?tab=integrations&error=missing_client");
+  }
+
+  try {
+    const origin = new URL(c.req.url).origin;
+    const redirectUri = `${origin}/api/v1/integrations/microsoft/callback`;
+    const scope =
+      provider === "onedrive"
+        ? "offline_access Files.Read"
+        : "offline_access Calendars.ReadWrite";
+    const tokens = await exchangeMicrosoftAuthCode(
+      saved.config.tenantId,
+      saved.config.clientId,
+      saved.config.clientSecret,
+      code,
+      redirectUri,
+      scope
     );
     if (tokens.refreshToken) {
       await saveIntegration(c.env, provider, true, { refreshToken: tokens.refreshToken });

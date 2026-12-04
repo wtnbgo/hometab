@@ -1206,8 +1206,8 @@ export function AdminPage() {
                 "What you can do here: Household default language, weather location & external integrations"
               )}
               summary={tx(
-                "家庭の標準言語（日本語 / English）、実家の所在地（天気予報）、および Google カレンダー・Google ドライブ・Discord・LINE・Slack の連携を設定します。すべての連携は任意です。",
-                "Configure the household default language (Japanese / English), weather location, and optional integrations with Google Calendar, Google Drive, Discord, LINE, and Slack."
+                "家庭の標準言語（日本語 / English）、実家の所在地（天気予報）、およびカレンダー（Google / Outlook）・写真（Google ドライブ / OneDrive）・チャット（Discord / LINE / Slack）連携を設定します。",
+                "Configure the household default language (Japanese / English), weather location, and optional integrations with Calendar (Google / Outlook), Cloud Photos (Google Drive / OneDrive), Discord, LINE, and Slack."
               )}
               details={
                 <ul className="list-disc space-y-1 pl-5">

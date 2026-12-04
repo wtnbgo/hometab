@@ -17,6 +17,7 @@ import { pushRoutes } from "./routes/push";
 import { integrationAdminRoutes, integrationPublicRoutes } from "./routes/integrations";
 import { webhookRoutes } from "./routes/webhooks";
 import { syncGoogleCalendar, syncGoogleDrivePhotos } from "./lib/integrations/google";
+import { syncOneDrivePhotos, syncOutlookCalendar } from "./lib/integrations/microsoft";
 import { dispatchChatNotifications } from "./lib/integrations/chat";
 import { sendWebPushToUser } from "./lib/webpush";
 import { broadcastEvent, consumeWsTicket } from "./lib/realtime";
@@ -130,16 +131,22 @@ export default {
     ctx.waitUntil(
       (async () => {
         try {
-          const calRes = await syncGoogleCalendar(env);
-          if (calRes.synced > 0) {
+          const [gCalRes, oCalRes] = await Promise.all([
+            syncGoogleCalendar(env).catch(() => ({ synced: 0 })),
+            syncOutlookCalendar(env).catch(() => ({ synced: 0 })),
+          ]);
+          if (gCalRes.synced + oCalRes.synced > 0) {
             await broadcastEvent(env, { type: "calendar:changed" });
           }
         } catch {
           // ignore scheduled sync failure
         }
         try {
-          const drvRes = await syncGoogleDrivePhotos(env);
-          if (drvRes.synced > 0) {
+          const [gDrvRes, odRes] = await Promise.all([
+            syncGoogleDrivePhotos(env).catch(() => ({ synced: 0 })),
+            syncOneDrivePhotos(env).catch(() => ({ synced: 0 })),
+          ]);
+          if (gDrvRes.synced + odRes.synced > 0) {
             await broadcastEvent(env, { type: "photos:changed" });
           }
         } catch {

@@ -8,6 +8,7 @@ import { generateId } from "../lib/crypto";
 import { requireAuth } from "../lib/auth";
 import { broadcastEvent } from "../lib/realtime";
 import { pushEventToGoogleCalendar } from "../lib/integrations/google";
+import { pushEventToOutlookCalendar } from "../lib/integrations/microsoft";
 
 export const calendarRoutes = new Hono<AppBindings>();
 
@@ -73,20 +74,24 @@ calendarRoutes.post(
           ? principal.apiKey.name
           : "system";
 
-    const googleEventId = await pushEventToGoogleCalendar(c.env, {
+    const eventPayload = {
       title: parsed.data.title,
       description: parsed.data.description ?? null,
       startAt: parsed.data.startAt,
       endAt: parsed.data.endAt ?? null,
       allDay: Boolean(parsed.data.allDay),
-    });
+    };
+
+    // Google / Outlook は排他運用のため有効な方へ双方向書き出し
+    const googleEventId = await pushEventToGoogleCalendar(c.env, eventPayload);
+    const outlookEventId = googleEventId ? null : await pushEventToOutlookCalendar(c.env, eventPayload);
 
     const db = getDb(c.env.DB);
     const nowIso = new Date().toISOString();
     const record = {
       id: generateId("evt"),
-      externalProvider: googleEventId ? "google" : null,
-      externalId: googleEventId,
+      externalProvider: googleEventId ? "google" : outlookEventId ? "outlook" : null,
+      externalId: googleEventId ?? outlookEventId,
       title: parsed.data.title,
       description: parsed.data.description ?? null,
       startAt: parsed.data.startAt,

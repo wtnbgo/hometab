@@ -6,6 +6,7 @@ import { HelpDetails } from "./HelpTip";
 
 interface IntegrationsApiResponse {
   oauthCallbackUrl: string;
+  microsoftOauthCallbackUrl: string;
   webhooks: { line: string; slack: string; discord: string };
   integrations: {
     google_calendar: {
@@ -13,10 +14,26 @@ interface IntegrationsApiResponse {
       hasOAuthToken: boolean;
       config: { icalUrl: string; clientId: string; clientSecret: string; calendarId: string };
     };
+    outlook_calendar: {
+      enabled: boolean;
+      hasOAuthToken: boolean;
+      config: {
+        icalUrl: string;
+        tenantId: string;
+        clientId: string;
+        clientSecret: string;
+        calendarId: string;
+      };
+    };
     google_drive: {
       enabled: boolean;
       hasOAuthToken: boolean;
       config: { clientId: string; clientSecret: string; folderId: string };
+    };
+    onedrive: {
+      enabled: boolean;
+      hasOAuthToken: boolean;
+      config: { tenantId: string; clientId: string; clientSecret: string; folderPath: string };
     };
     discord: {
       enabled: boolean;
@@ -65,11 +82,25 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
   const { tx } = useI18n();
   const [data, setData] = useState<IntegrationsApiResponse | null>(null);
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
+  const [calendarProvider, setCalendarProvider] = useState<"google_calendar" | "outlook_calendar">(
+    "google_calendar"
+  );
+  const [photoProvider, setPhotoProvider] = useState<"google_drive" | "onedrive">("google_drive");
+  const [initializedTabs, setInitializedTabs] = useState(false);
 
   const load = useCallback(async () => {
     const res = await apiFetch<IntegrationsApiResponse>("/api/v1/admin/integrations");
     setData(res);
-  }, []);
+    if (!initializedTabs) {
+      if (res.integrations.outlook_calendar.enabled && !res.integrations.google_calendar.enabled) {
+        setCalendarProvider("outlook_calendar");
+      }
+      if (res.integrations.onedrive.enabled && !res.integrations.google_drive.enabled) {
+        setPhotoProvider("onedrive");
+      }
+      setInitializedTabs(true);
+    }
+  }, [initializedTabs]);
 
   useEffect(() => {
     void load();
@@ -116,6 +147,15 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
     }
   };
 
+  const startMicrosoftOAuth = async (target: "outlook_calendar" | "onedrive") => {
+    try {
+      const res = await apiFetch<{ url: string }>(`/api/v1/admin/integrations/microsoft/oauth-url?target=${target}`);
+      window.location.href = res.url;
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : tx("OAuth 開始に失敗しました", "Failed to start OAuth"));
+    }
+  };
+
   const copy = (text: string) => {
     navigator.clipboard?.writeText(text).then(() => onNotify(tx("コピーしました", "Copied")));
   };
@@ -124,39 +164,47 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
     return <p className="text-sm text-slate-500">{tx("連携設定を読み込み中...", "Loading integrations...")}</p>;
   }
 
-  const { google_calendar: gcal, google_drive: gdrive, discord, line, slack } = data.integrations;
+  const {
+    google_calendar: gcal,
+    outlook_calendar: outlook,
+    google_drive: gdrive,
+    onedrive,
+    discord,
+    line,
+    slack,
+  } = data.integrations;
 
   return (
     <div className="space-y-6">
-      {/* 1. Google カレンダー */}
+      {/* 1. カレンダー連携（Google カレンダー / Microsoft Outlook 排他切替） */}
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-lg font-bold text-slate-900">
-                {tx("Google カレンダー連携", "Google Calendar Integration")}
+                {tx("カレンダー連携（Google / Outlook）", "Calendar Integration (Google / Outlook)")}
               </h3>
               <HelpDetails label={tx("設定方法・各項目の意味", "Setup & field guide")}>
                 <ul className="list-disc space-y-1 pl-4">
                   <li>
-                    <strong>{tx("方式A（非公開 iCal URL）：", "Option A (Secret iCal URL): ")}</strong>
+                    <strong>{tx("排他仕様：", "Mutually exclusive: ")}</strong>
                     {tx(
-                      "Google カレンダーの「設定と共有」→「iCal 形式の非公開アドレス」を貼るだけで、予定を実家タブレットへ自動表示できます（読み取り専用・GCP 設定不要）。",
-                      "Paste the Secret address in iCal format from Google Calendar Settings to auto-sync events (read-only, no Google Cloud setup needed)."
+                      "Google カレンダーと Microsoft Outlook のどちらか一方を有効にして利用します（片方を有効保存すると、もう片方は設定を保持したまま自動で OFF になります）。",
+                      "Use either Google Calendar or Microsoft Outlook. Enabling one automatically pauses the other while keeping its saved settings."
                     )}
                   </li>
                   <li>
-                    <strong>{tx("方式B（Google OAuth 2.0）：", "Option B (Google OAuth 2.0): ")}</strong>
+                    <strong>{tx("方式A（ICS / iCal URL）：", "Option A (ICS / iCal URL): ")}</strong>
                     {tx(
-                      "HomeTab 側から登録した予定も Google カレンダーへ書き込める双方向同期です。Google Cloud Console で OAuth クライアントを作成し、表示されているリダイレクト URI を登録してから Client ID / Secret を保存 →「Google で認可」を押します。",
-                      "Two-way sync so events created in HomeTab also write to Google Calendar. Create an OAuth client in Google Cloud Console, register the Redirect URI shown below, save Client ID & Secret, then click Authorize."
+                      "Google の「iCal 形式の非公開アドレス」または Outlook Web の「カレンダーの公開 → ICS リンク」を貼るだけで、クラウドアプリ登録不要で予定を読み取れます（読取専用）。",
+                      "Paste a Google Secret iCal URL or an Outlook published ICS link for quick read-only sync without cloud app setup."
                     )}
                   </li>
                   <li>
-                    <strong>Calendar ID: </strong>
+                    <strong>{tx("方式B（OAuth 2.0 双方向同期）：", "Option B (OAuth 2.0 Two-Way Sync): ")}</strong>
                     {tx(
-                      "自分のメインカレンダーなら primary、家族共有カレンダーを使う場合はカレンダー設定画面のカレンダー ID（...@group.calendar.google.com）を入力します。",
-                      "Use primary for your main calendar, or paste a shared family Calendar ID (...group.calendar.google.com)."
+                      "HomeTab で登録した予定も相手側カレンダーへ書き込めます。Outlook の場合、Microsoft Entra 管理センターでアプリ登録し（アカウント種類は「組織＋個人」推奨）、リダイレクト URI を登録してから Client ID / Secret を保存 →「Microsoft で認可」を押します。",
+                      "Syncs events both ways. For Outlook, register an app in Microsoft Entra (choose accounts in any org + personal Microsoft accounts), add the Redirect URI below, save Client ID & Secret, and click Authorize."
                     )}
                   </li>
                 </ul>
@@ -164,173 +212,384 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
             </div>
             <p className="text-xs text-slate-500">
               {tx(
-                "手軽な「非公開 iCal URL（読取同期）」または「Google OAuth2（双方向同期）」を選択できます（15分ごとに自動同期）。",
-                "Choose quick read-only iCal URL or two-way Google OAuth 2.0 sync (auto-syncs every 15 min)."
+                "Google または Outlook のどちらかを選択できます（15分ごとに自動同期・ICS 読取または OAuth 双方向）。",
+                "Choose either Google Calendar or Microsoft Outlook (auto-syncs every 15 min via ICS or OAuth 2.0)."
               )}
             </p>
           </div>
-          <label className="flex items-center gap-2 text-sm font-bold">
-            <input
-              type="checkbox"
-              checked={gcal.enabled}
-              onChange={(e) =>
-                setData({
-                  ...data,
-                  integrations: { ...data.integrations, google_calendar: { ...gcal, enabled: e.target.checked } },
-                })
-              }
-              className="h-5 w-5"
-            />
-            {tx("有効", "Enabled")}
-          </label>
         </div>
 
-        <div className="mt-4 space-y-3">
-          <div>
-            <label className="block text-xs font-bold text-slate-600">
-              {tx("方式A（かんたん読取）: 非公開 iCal (.ics) URL", "Option A (Read-only): Secret iCal (.ics) URL")}
-            </label>
-            <input
-              type="url"
-              value={gcal.config.icalUrl}
-              onChange={(e) =>
-                setData({
-                  ...data,
-                  integrations: {
-                    ...data.integrations,
-                    google_calendar: { ...gcal, config: { ...gcal.config, icalUrl: e.target.value } },
-                  },
-                })
-              }
-              placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
-              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-
-          <div className="rounded-xl bg-slate-50 p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-700">
-                {tx("方式B（双方向同期）: Google OAuth 2.0", "Option B (Two-way sync): Google OAuth 2.0")}
+        {/* プロバイダ切替タブ */}
+        <div className="mt-4 flex rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setCalendarProvider("google_calendar")}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+              calendarProvider === "google_calendar" ? "bg-white text-slate-900 shadow" : "text-slate-600"
+            }`}
+          >
+            <span>{tx("Google カレンダー", "Google Calendar")}</span>
+            {gcal.enabled && (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">
+                {tx("使用中", "Active")}
               </span>
-              {gcal.hasOAuthToken && (
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" />
-                  {tx("OAuth 接続済み", "OAuth Connected")}
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-xs text-slate-500">
-              {tx("リダイレクト URI:", "Redirect URI:")} <code>{data.oauthCallbackUrl}</code>
-            </p>
-            <div className="mt-2 grid gap-2 sm:grid-cols-3">
-              <input
-                type="text"
-                value={gcal.config.clientId}
-                onChange={(e) =>
-                  setData({
-                    ...data,
-                    integrations: {
-                      ...data.integrations,
-                      google_calendar: { ...gcal, config: { ...gcal.config, clientId: e.target.value } },
-                    },
-                  })
-                }
-                placeholder="Client ID"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-              />
-              <input
-                type="text"
-                value={gcal.config.clientSecret}
-                onChange={(e) =>
-                  setData({
-                    ...data,
-                    integrations: {
-                      ...data.integrations,
-                      google_calendar: { ...gcal, config: { ...gcal.config, clientSecret: e.target.value } },
-                    },
-                  })
-                }
-                placeholder="Client Secret"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-              />
-              <input
-                type="text"
-                value={gcal.config.calendarId}
-                onChange={(e) =>
-                  setData({
-                    ...data,
-                    integrations: {
-                      ...data.integrations,
-                      google_calendar: { ...gcal, config: { ...gcal.config, calendarId: e.target.value } },
-                    },
-                  })
-                }
-                placeholder={tx("Calendar ID (例: primary)", "Calendar ID (e.g., primary)")}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={busyProvider === "google_calendar"}
-              onClick={() => void save("google_calendar")}
-              className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700"
-            >
-              <Save className="h-4 w-4" />
-              {tx("保存", "Save")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void startGoogleOAuth("google_calendar")}
-              className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
-            >
-              <ExternalLink className="h-4 w-4" />
-              {tx("Google で認可", "Authorize with Google")}
-            </button>
-            <button
-              type="button"
-              disabled={busyProvider === "google_calendar"}
-              onClick={() => void syncOrTest("google_calendar")}
-              className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
-            >
-              <RefreshCw className="h-4 w-4" />
-              {tx("今すぐ同期", "Sync Now")}
-            </button>
-          </div>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCalendarProvider("outlook_calendar")}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+              calendarProvider === "outlook_calendar" ? "bg-white text-slate-900 shadow" : "text-slate-600"
+            }`}
+          >
+            <span>Microsoft Outlook</span>
+            {outlook.enabled && (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">
+                {tx("使用中", "Active")}
+              </span>
+            )}
+          </button>
         </div>
+
+        {calendarProvider === "google_calendar" ? (
+          <div className="mt-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">
+                {tx("Google カレンダーを有効にする（Outlook は自動OFF）", "Enable Google Calendar (auto-disables Outlook)")}
+              </span>
+              <label className="flex items-center gap-2 text-sm font-bold">
+                <input
+                  type="checkbox"
+                  checked={gcal.enabled}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: { ...data.integrations, google_calendar: { ...gcal, enabled: e.target.checked } },
+                    })
+                  }
+                  className="h-5 w-5"
+                />
+                {tx("有効", "Enabled")}
+              </label>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600">
+                {tx("方式A（かんたん読取）: 非公開 iCal (.ics) URL", "Option A (Read-only): Secret iCal (.ics) URL")}
+              </label>
+              <input
+                type="url"
+                value={gcal.config.icalUrl}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      google_calendar: { ...gcal, config: { ...gcal.config, icalUrl: e.target.value } },
+                    },
+                  })
+                }
+                placeholder="https://calendar.google.com/calendar/ical/.../basic.ics"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="rounded-xl bg-slate-50 p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">
+                  {tx("方式B（双方向同期）: Google OAuth 2.0", "Option B (Two-way sync): Google OAuth 2.0")}
+                </span>
+                {gcal.hasOAuthToken && (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                    <CheckCircle2 className="h-4 w-4" />
+                    {tx("OAuth 接続済み", "OAuth Connected")}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+                <span className="truncate">
+                  {tx("リダイレクト URI:", "Redirect URI:")} <code>{data.oauthCallbackUrl}</code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copy(data.oauthCallbackUrl)}
+                  className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-slate-200 hover:bg-slate-100"
+                >
+                  <Copy className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                <input
+                  type="text"
+                  value={gcal.config.clientId}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: {
+                        ...data.integrations,
+                        google_calendar: { ...gcal, config: { ...gcal.config, clientId: e.target.value } },
+                      },
+                    })
+                  }
+                  placeholder="Client ID"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  value={gcal.config.clientSecret}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: {
+                        ...data.integrations,
+                        google_calendar: { ...gcal, config: { ...gcal.config, clientSecret: e.target.value } },
+                      },
+                    })
+                  }
+                  placeholder="Client Secret"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  value={gcal.config.calendarId}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: {
+                        ...data.integrations,
+                        google_calendar: { ...gcal, config: { ...gcal.config, calendarId: e.target.value } },
+                      },
+                    })
+                  }
+                  placeholder={tx("Calendar ID (例: primary)", "Calendar ID (e.g., primary)")}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busyProvider === "google_calendar"}
+                onClick={() => void save("google_calendar")}
+                className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700"
+              >
+                <Save className="h-4 w-4" />
+                {tx("保存", "Save")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void startGoogleOAuth("google_calendar")}
+                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700"
+              >
+                <ExternalLink className="h-4 w-4" />
+                {tx("Google で認可", "Authorize with Google")}
+              </button>
+              <button
+                type="button"
+                disabled={busyProvider === "google_calendar"}
+                onClick={() => void syncOrTest("google_calendar")}
+                className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
+              >
+                <RefreshCw className="h-4 w-4" />
+                {tx("今すぐ同期", "Sync Now")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">
+                {tx(
+                  "Outlook カレンダーを有効にする（Google カレンダーは自動OFF）",
+                  "Enable Outlook Calendar (auto-disables Google Calendar)"
+                )}
+              </span>
+              <label className="flex items-center gap-2 text-sm font-bold">
+                <input
+                  type="checkbox"
+                  checked={outlook.enabled}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: { ...data.integrations, outlook_calendar: { ...outlook, enabled: e.target.checked } },
+                    })
+                  }
+                  className="h-5 w-5"
+                />
+                {tx("有効", "Enabled")}
+              </label>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-600">
+                {tx("方式A（かんたん読取）: Outlook 公開 ICS (.ics) URL", "Option A (Read-only): Outlook Published ICS (.ics) URL")}
+              </label>
+              <input
+                type="url"
+                value={outlook.config.icalUrl}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      outlook_calendar: { ...outlook, config: { ...outlook.config, icalUrl: e.target.value } },
+                    },
+                  })
+                }
+                placeholder="https://outlook.live.com/owa/calendar/.../calendar.ics"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="rounded-xl bg-slate-50 p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">
+                  {tx("方式B（双方向同期）: Microsoft Graph OAuth 2.0", "Option B (Two-way sync): Microsoft Graph OAuth 2.0")}
+                </span>
+                {outlook.hasOAuthToken && (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                    <CheckCircle2 className="h-4 w-4" />
+                    {tx("OAuth 接続済み", "OAuth Connected")}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
+                <span className="truncate">
+                  {tx("リダイレクト URI:", "Redirect URI:")} <code>{data.microsoftOauthCallbackUrl}</code>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copy(data.microsoftOauthCallbackUrl)}
+                  className="shrink-0 rounded bg-white px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-slate-200 hover:bg-slate-100"
+                >
+                  <Copy className="h-3 w-3" />
+                </button>
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={outlook.config.clientId}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: {
+                        ...data.integrations,
+                        outlook_calendar: { ...outlook, config: { ...outlook.config, clientId: e.target.value } },
+                      },
+                    })
+                  }
+                  placeholder={tx("Application (Client) ID", "Application (Client) ID")}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  value={outlook.config.clientSecret}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: {
+                        ...data.integrations,
+                        outlook_calendar: { ...outlook, config: { ...outlook.config, clientSecret: e.target.value } },
+                      },
+                    })
+                  }
+                  placeholder={tx("Client Secret 値（最大24ヶ月有効）", "Client Secret Value (max 24 mo expiry)")}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  value={outlook.config.tenantId}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: {
+                        ...data.integrations,
+                        outlook_calendar: { ...outlook, config: { ...outlook.config, tenantId: e.target.value } },
+                      },
+                    })
+                  }
+                  placeholder={tx("Tenant ID（通常は common のまま）", "Tenant ID (usually 'common')")}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+                <input
+                  type="text"
+                  value={outlook.config.calendarId}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: {
+                        ...data.integrations,
+                        outlook_calendar: { ...outlook, config: { ...outlook.config, calendarId: e.target.value } },
+                      },
+                    })
+                  }
+                  placeholder={tx("Calendar ID（空欄でメインカレンダー）", "Calendar ID (blank = primary)")}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busyProvider === "outlook_calendar"}
+                onClick={() => void save("outlook_calendar")}
+                className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700"
+              >
+                <Save className="h-4 w-4" />
+                {tx("保存", "Save")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void startMicrosoftOAuth("outlook_calendar")}
+                className="flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-700"
+              >
+                <ExternalLink className="h-4 w-4" />
+                {tx("Microsoft で認可", "Authorize with Microsoft")}
+              </button>
+              <button
+                type="button"
+                disabled={busyProvider === "outlook_calendar"}
+                onClick={() => void syncOrTest("outlook_calendar")}
+                className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200"
+              >
+                <RefreshCw className="h-4 w-4" />
+                {tx("今すぐ同期", "Sync Now")}
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* 2. Google ドライブ（写真スライドショー） */}
+      {/* 2. クラウド写真連携（Google ドライブ / Microsoft OneDrive 排他切替） */}
       <section className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-lg font-bold text-slate-900">
-                {tx("Google ドライブ共有フォルダ連携（写真）", "Google Drive Shared Folder (Photos)")}
+                {tx("クラウド写真フォルダ連携（Google ドライブ / OneDrive）", "Cloud Photo Folder (Google Drive / OneDrive)")}
               </h3>
               <HelpDetails label={tx("設定方法・各項目の意味", "Setup & field guide")}>
                 <ul className="list-disc space-y-1 pl-4">
                   <li>
-                    <strong>{tx("目的：", "Purpose: ")}</strong>
+                    <strong>{tx("排他仕様：", "Mutually exclusive: ")}</strong>
                     {tx(
-                      "家族が Google ドライブの共有フォルダへ写真を入れるだけで、自動的に実家タブレットのスライドショーへ反映します（Google フォト API の自動列挙制限を回避する推奨方式です）。",
-                      "Drop photos into a shared Google Drive folder and they automatically appear in the home tablet slideshow."
+                      "Google ドライブと Microsoft OneDrive のどちらか一方を有効にして利用します（片方を有効保存すると、もう片方は自動で OFF になります）。",
+                      "Use either Google Drive or Microsoft OneDrive. Enabling one automatically pauses the other."
                     )}
                   </li>
                   <li>
-                    <strong>{tx("共有フォルダ ID の調べ方：", "Finding Folder ID: ")}</strong>
+                    <strong>{tx("Google ドライブ：", "Google Drive: ")}</strong>
                     {tx(
-                      "Google ドライブで対象フォルダを開いたときの URL https://drive.google.com/drive/folders/ここの文字列 を貼り付けます。",
-                      "Open the folder in Google Drive and copy the ID after /drive/folders/ in the URL."
+                      "共有フォルダ URL の /drive/folders/ 以降のフォルダ ID を入力し、Google で認可します。",
+                      "Paste the Folder ID from the Google Drive URL after /drive/folders/ and click Authorize."
                     )}
                   </li>
                   <li>
-                    <strong>Client ID / Secret: </strong>
+                    <strong>{tx("Microsoft OneDrive：", "Microsoft OneDrive: ")}</strong>
                     {tx(
-                      "Google カレンダーと同じ OAuth クライアントを利用でき、Google Cloud で「Google Drive API」を有効化してから「Google で認可」を押します。",
-                      "You can reuse the same Google OAuth client; enable Google Drive API in Google Cloud Console, then click Authorize."
+                      "フォルダパス（例: /Pictures/HomeTab）を指定します。iPhone の HEIC 写真も OneDrive 側で自動生成される高画質 JPEG サムネイル経由でスライドショー表示できます。",
+                      "Specify a folder path (e.g., /Pictures/HomeTab). iPhone HEIC photos are automatically fetched as JPEG via OneDrive thumbnails."
                     )}
                   </li>
                 </ul>
@@ -338,103 +597,269 @@ export function IntegrationsPanel({ onNotify }: IntegrationsPanelProps) {
             </div>
             <p className="text-xs text-slate-500">
               {tx(
-                "家族共有フォルダに追加した写真を自動で R2 へキャッシュし、実家スライドショーへ表示します。",
-                "Automatically caches photos from a shared Drive folder to R2 for the tablet slideshow."
+                "指定フォルダに追加した写真を自動で R2 へキャッシュし、実家スライドショーへ表示します（15分ごとに自動同期）。",
+                "Caches photos from your chosen cloud folder to R2 for the tablet slideshow (auto-syncs every 15 min)."
               )}
             </p>
           </div>
-          <label className="flex items-center gap-2 text-sm font-bold">
-            <input
-              type="checkbox"
-              checked={gdrive.enabled}
-              onChange={(e) =>
-                setData({
-                  ...data,
-                  integrations: { ...data.integrations, google_drive: { ...gdrive, enabled: e.target.checked } },
-                })
-              }
-              className="h-5 w-5"
-            />
-            {tx("有効", "Enabled")}
-          </label>
         </div>
 
-        <div className="mt-4 space-y-3">
-          <div className="grid gap-2 sm:grid-cols-3">
-            <input
-              type="text"
-              value={gdrive.config.clientId}
-              onChange={(e) =>
-                setData({
-                  ...data,
-                  integrations: {
-                    ...data.integrations,
-                    google_drive: { ...gdrive, config: { ...gdrive.config, clientId: e.target.value } },
-                  },
-                })
-              }
-              placeholder="Google Client ID"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              value={gdrive.config.clientSecret}
-              onChange={(e) =>
-                setData({
-                  ...data,
-                  integrations: {
-                    ...data.integrations,
-                    google_drive: { ...gdrive, config: { ...gdrive.config, clientSecret: e.target.value } },
-                  },
-                })
-              }
-              placeholder="Google Client Secret"
-              className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
-            />
-            <input
-              type="text"
-              value={gdrive.config.folderId}
-              onChange={(e) =>
-                setData({
-                  ...data,
-                  integrations: {
-                    ...data.integrations,
-                    google_drive: { ...gdrive, config: { ...gdrive.config, folderId: e.target.value } },
-                  },
-                })
-              }
-              placeholder={tx("共有フォルダ ID", "Shared Folder ID")}
-              className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void save("google_drive")}
-              className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white"
-            >
-              <Save className="h-4 w-4" />
-              {tx("保存", "Save")}
-            </button>
-            <button
-              type="button"
-              onClick={() => void startGoogleOAuth("google_drive")}
-              className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white"
-            >
-              <ExternalLink className="h-4 w-4" />
-              {tx("Google で認可", "Authorize with Google")}{" "}
-              {gdrive.hasOAuthToken ? tx("(接続済)", "(Connected)") : ""}
-            </button>
-            <button
-              type="button"
-              onClick={() => void syncOrTest("google_drive")}
-              className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700"
-            >
-              <RefreshCw className="h-4 w-4" />
-              {tx("今すぐ写真を同期", "Sync Photos Now")}
-            </button>
-          </div>
+        {/* プロバイダ切替タブ */}
+        <div className="mt-4 flex rounded-xl bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setPhotoProvider("google_drive")}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+              photoProvider === "google_drive" ? "bg-white text-slate-900 shadow" : "text-slate-600"
+            }`}
+          >
+            <span>{tx("Google ドライブ", "Google Drive")}</span>
+            {gdrive.enabled && (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">
+                {tx("使用中", "Active")}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPhotoProvider("onedrive")}
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+              photoProvider === "onedrive" ? "bg-white text-slate-900 shadow" : "text-slate-600"
+            }`}
+          >
+            <span>Microsoft OneDrive</span>
+            {onedrive.enabled && (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">
+                {tx("使用中", "Active")}
+              </span>
+            )}
+          </button>
         </div>
+
+        {photoProvider === "google_drive" ? (
+          <div className="mt-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">
+                {tx("Google ドライブを有効にする（OneDrive は自動OFF）", "Enable Google Drive (auto-disables OneDrive)")}
+              </span>
+              <label className="flex items-center gap-2 text-sm font-bold">
+                <input
+                  type="checkbox"
+                  checked={gdrive.enabled}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: { ...data.integrations, google_drive: { ...gdrive, enabled: e.target.checked } },
+                    })
+                  }
+                  className="h-5 w-5"
+                />
+                {tx("有効", "Enabled")}
+              </label>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <input
+                type="text"
+                value={gdrive.config.clientId}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      google_drive: { ...gdrive, config: { ...gdrive.config, clientId: e.target.value } },
+                    },
+                  })
+                }
+                placeholder="Google Client ID"
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                type="text"
+                value={gdrive.config.clientSecret}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      google_drive: { ...gdrive, config: { ...gdrive.config, clientSecret: e.target.value } },
+                    },
+                  })
+                }
+                placeholder="Google Client Secret"
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                type="text"
+                value={gdrive.config.folderId}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      google_drive: { ...gdrive, config: { ...gdrive.config, folderId: e.target.value } },
+                    },
+                  })
+                }
+                placeholder={tx("共有フォルダ ID", "Shared Folder ID")}
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busyProvider === "google_drive"}
+                onClick={() => void save("google_drive")}
+                className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white"
+              >
+                <Save className="h-4 w-4" />
+                {tx("保存", "Save")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void startGoogleOAuth("google_drive")}
+                className="flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white"
+              >
+                <ExternalLink className="h-4 w-4" />
+                {tx("Google で認可", "Authorize with Google")}{" "}
+                {gdrive.hasOAuthToken ? tx("(接続済)", "(Connected)") : ""}
+              </button>
+              <button
+                type="button"
+                disabled={busyProvider === "google_drive"}
+                onClick={() => void syncOrTest("google_drive")}
+                className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700"
+              >
+                <RefreshCw className="h-4 w-4" />
+                {tx("今すぐ写真を同期", "Sync Photos Now")}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">
+                {tx("OneDrive を有効にする（Google ドライブは自動OFF）", "Enable OneDrive (auto-disables Google Drive)")}
+              </span>
+              <label className="flex items-center gap-2 text-sm font-bold">
+                <input
+                  type="checkbox"
+                  checked={onedrive.enabled}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      integrations: { ...data.integrations, onedrive: { ...onedrive, enabled: e.target.checked } },
+                    })
+                  }
+                  className="h-5 w-5"
+                />
+                {tx("有効", "Enabled")}
+              </label>
+            </div>
+            <div className="flex items-center gap-2 text-xs text-slate-500">
+              <span className="truncate">
+                {tx("リダイレクト URI:", "Redirect URI:")} <code>{data.microsoftOauthCallbackUrl}</code>
+              </span>
+              <button
+                type="button"
+                onClick={() => copy(data.microsoftOauthCallbackUrl)}
+                className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-slate-200"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                type="text"
+                value={onedrive.config.clientId}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      onedrive: { ...onedrive, config: { ...onedrive.config, clientId: e.target.value } },
+                    },
+                  })
+                }
+                placeholder="Microsoft Application (Client) ID"
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                type="text"
+                value={onedrive.config.clientSecret}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      onedrive: { ...onedrive, config: { ...onedrive.config, clientSecret: e.target.value } },
+                    },
+                  })
+                }
+                placeholder={tx("Client Secret 値（Outlook と同じアプリ可）", "Client Secret (can reuse Outlook app)")}
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                type="text"
+                value={onedrive.config.tenantId}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      onedrive: { ...onedrive, config: { ...onedrive.config, tenantId: e.target.value } },
+                    },
+                  })
+                }
+                placeholder={tx("Tenant ID（通常は common のまま）", "Tenant ID (usually 'common')")}
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+              <input
+                type="text"
+                value={onedrive.config.folderPath}
+                onChange={(e) =>
+                  setData({
+                    ...data,
+                    integrations: {
+                      ...data.integrations,
+                      onedrive: { ...onedrive, config: { ...onedrive.config, folderPath: e.target.value } },
+                    },
+                  })
+                }
+                placeholder={tx("フォルダパス (例: /Pictures/HomeTab)", "Folder path (e.g., /Pictures/HomeTab)")}
+                className="rounded-xl border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={busyProvider === "onedrive"}
+                onClick={() => void save("onedrive")}
+                className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white"
+              >
+                <Save className="h-4 w-4" />
+                {tx("保存", "Save")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void startMicrosoftOAuth("onedrive")}
+                className="flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white"
+              >
+                <ExternalLink className="h-4 w-4" />
+                {tx("Microsoft で認可", "Authorize with Microsoft")}{" "}
+                {onedrive.hasOAuthToken ? tx("(接続済)", "(Connected)") : ""}
+              </button>
+              <button
+                type="button"
+                disabled={busyProvider === "onedrive"}
+                onClick={() => void syncOrTest("onedrive")}
+                className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700"
+              >
+                <RefreshCw className="h-4 w-4" />
+                {tx("今すぐ写真を同期", "Sync Photos Now")}
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* 3. Discord / LINE / Slack 通知＆双方向取り込み */}

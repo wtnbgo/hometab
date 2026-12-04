@@ -5,13 +5,34 @@ import { decryptJson, encryptJson } from "../secret-box";
 
 export type IntegrationProviderId =
   | "google_calendar"
+  | "outlook_calendar"
   | "google_drive"
+  | "onedrive"
   | "discord"
   | "line"
   | "slack";
 
+/**
+ * 排他関係にあるプロバイダ（片方を有効化すると、もう片方は設定を保持したまま自動で無効化）
+ */
+export const EXCLUSIVE_COUNTERPART: Partial<Record<IntegrationProviderId, IntegrationProviderId>> = {
+  google_calendar: "outlook_calendar",
+  outlook_calendar: "google_calendar",
+  google_drive: "onedrive",
+  onedrive: "google_drive",
+};
+
 export interface GoogleCalendarConfig {
   icalUrl?: string;
+  clientId?: string;
+  clientSecret?: string;
+  refreshToken?: string;
+  calendarId?: string;
+}
+
+export interface OutlookCalendarConfig {
+  icalUrl?: string;
+  tenantId?: string;
   clientId?: string;
   clientSecret?: string;
   refreshToken?: string;
@@ -23,6 +44,14 @@ export interface GoogleDriveConfig {
   clientSecret?: string;
   refreshToken?: string;
   folderId?: string;
+}
+
+export interface OneDriveConfig {
+  tenantId?: string;
+  clientId?: string;
+  clientSecret?: string;
+  refreshToken?: string;
+  folderPath?: string;
 }
 
 export interface DiscordConfig {
@@ -57,7 +86,9 @@ export interface SlackConfig {
 
 export type IntegrationConfigMap = {
   google_calendar: GoogleCalendarConfig;
+  outlook_calendar: OutlookCalendarConfig;
   google_drive: GoogleDriveConfig;
+  onedrive: OneDriveConfig;
   discord: DiscordConfig;
   line: LineConfig;
   slack: SlackConfig;
@@ -116,6 +147,18 @@ export async function saveIntegration<P extends IntegrationProviderId>(
       configEncrypted: encrypted,
       updatedAt: nowIso,
     });
+  }
+
+  // 排他プロバイダ（Google <-> Microsoft）は片方を有効化した際に相手を自動無効化（設定値は保持）
+  if (enabled) {
+    const counterpart = EXCLUSIVE_COUNTERPART[provider];
+    if (counterpart) {
+      await db
+        .update(integrations)
+        .set({ enabled: 0, updatedAt: nowIso })
+        .where(eq(integrations.provider, counterpart))
+        .run();
+    }
   }
 }
 

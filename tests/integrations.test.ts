@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { parseIcal } from "@worker/lib/integrations/ical";
 import { decryptJson, encryptJson } from "@worker/lib/secret-box";
 import { verifyLineSignature, verifySlackSignature } from "@worker/lib/integrations/chat";
+import {
+  addOneDayToDateString,
+  isAllowedOneDriveDownloadUrl,
+  normalizeOneDriveFolderPath,
+  normalizeOutlookEventDate,
+  sanitizeTenantId,
+} from "@worker/lib/integrations/microsoft";
+import { EXCLUSIVE_COUNTERPART } from "@worker/lib/integrations/store";
 import { buildOpenApiSpec } from "@worker/openapi";
 
 describe("iCalendar parser", () => {
@@ -107,5 +115,47 @@ describe("OpenAPI spec", () => {
     expect(spec.paths["/api/v1/calendar/events"]).toBeDefined();
     expect(spec.paths["/api/v1/calls"]).toBeDefined();
     expect(spec.paths["/api/v1/webhooks/line"]).toBeDefined();
+  });
+});
+
+describe("Microsoft Outlook & OneDrive helpers", () => {
+  it("Tenant ID を安全に検証し、未指定時は common を返す", () => {
+    expect(sanitizeTenantId("")).toBe("common");
+    expect(sanitizeTenantId(undefined)).toBe("common");
+    expect(sanitizeTenantId("consumers")).toBe("consumers");
+    expect(sanitizeTenantId("contoso.onmicrosoft.com")).toBe("contoso.onmicrosoft.com");
+    expect(() => sanitizeTenantId("../evil")).toThrow();
+    expect(() => sanitizeTenantId("common/extra")).toThrow();
+  });
+
+  it("OneDrive フォルダパスを正規化しパストラバーサルを拒否する", () => {
+    expect(normalizeOneDriveFolderPath("")).toBe("");
+    expect(normalizeOneDriveFolderPath("/Pictures/HomeTab/")).toBe("Pictures/HomeTab");
+    expect(normalizeOneDriveFolderPath("/実家 アルバム/2026")).toBe("%E5%AE%9F%E5%AE%B6%20%E3%82%A2%E3%83%AB%E3%83%90%E3%83%A0/2026");
+    expect(() => normalizeOneDriveFolderPath("/Pictures/../secret")).toThrow();
+  });
+
+  it("OneDrive ダウンロード URL のドメイン検証を行う（SSRF 防御）", () => {
+    expect(isAllowedOneDriveDownloadUrl("https://public.dm.files.1drv.com/y4mABC/photo.jpg")).toBe(true);
+    expect(isAllowedOneDriveDownloadUrl("https://contoso-my.sharepoint.com/personal/photo.jpg")).toBe(true);
+    expect(isAllowedOneDriveDownloadUrl("https://evil.example.com/photo.jpg")).toBe(false);
+    expect(isAllowedOneDriveDownloadUrl("http://127.0.0.1/photo.jpg")).toBe(false);
+  });
+
+  it("Outlook イベント日時と終日翌日計算を正しく処理する", () => {
+    expect(addOneDayToDateString("2026-12-31")).toBe("2027-01-01");
+    expect(normalizeOutlookEventDate({ dateTime: "2026-12-05T00:00:00.0000000" }, true, false)).toBe(
+      "2026-12-05T00:00:00+09:00"
+    );
+    expect(normalizeOutlookEventDate({ dateTime: "2026-12-05T01:30:00.0000000" }, false)).toBe(
+      "2026-12-05T01:30:00.000Z"
+    );
+  });
+
+  it("Google と Microsoft のカレンダー・写真連携が排他定義されている", () => {
+    expect(EXCLUSIVE_COUNTERPART.google_calendar).toBe("outlook_calendar");
+    expect(EXCLUSIVE_COUNTERPART.outlook_calendar).toBe("google_calendar");
+    expect(EXCLUSIVE_COUNTERPART.google_drive).toBe("onedrive");
+    expect(EXCLUSIVE_COUNTERPART.onedrive).toBe("google_drive");
   });
 });
