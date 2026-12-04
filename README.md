@@ -48,7 +48,7 @@
 
 | ドキュメント | 内容 |
 | :--- | :--- |
-| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 家族・管理者向け操作ガイド（初期設定〜スマホ PWA 追加〜日常の使い方） |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 家族・管理者向け操作ガイド（初期設定〜iPhone/Android/PC の PWA 化＆通知設定〜日常の使い方） |
 | [docs/DEPLOY_GUIDE.md](docs/DEPLOY_GUIDE.md) | Cloudflare 無料枠への自前サーバ設置・TURN・VAPID・外部連携手順 |
 | [docs/KIOSK_SETUP.md](docs/KIOSK_SETUP.md) | 実家タブレットのキオスク化手順（Android Fully Kiosk / Chrome PWA / iPad） |
 | [docs/API_AND_AGENTS.md](docs/API_AND_AGENTS.md) | 外部アプリ・AI エージェント向け REST API & Webhook 連携ガイド |
