@@ -426,7 +426,7 @@ export function KioskPage() {
   return (
     <div
       onClick={recordInteraction}
-      className="flex min-h-screen flex-col bg-slate-100 text-slate-900 select-none"
+      className="flex min-h-screen flex-col bg-slate-100 text-slate-900 select-none lg:h-screen lg:overflow-hidden"
     >
       {/* 音声自動再生アンロック案内（ブラウザ制限対策・1回タップで消える） */}
       {!audioUnlocked && (settings.autoPlayVoiceMessages || settings.autoReadTextMessages) && (
@@ -526,9 +526,9 @@ export function KioskPage() {
       )}
 
       {/* メインダッシュボード: 伝言 + 予定 + 写真スライドショー */}
-      <main className="grid flex-1 gap-5 p-6 lg:grid-cols-12">
+      <main className="grid min-h-0 flex-1 gap-4 p-4 lg:grid-cols-12">
         {/* 伝言メッセージエリア */}
-        <section className="flex flex-col rounded-3xl bg-white p-5 shadow-md ring-1 ring-slate-200 lg:col-span-5">
+        <section className="flex min-h-0 flex-col rounded-3xl bg-white p-4 shadow-md ring-1 ring-slate-200 lg:col-span-5">
           <div className="flex items-center justify-between border-b border-slate-200 pb-3">
             <h2 className="flex items-center gap-2 text-2xl font-extrabold text-slate-900">
               <MessageSquare className="h-7 w-7 text-teal-600" />
@@ -599,7 +599,7 @@ export function KioskPage() {
         </section>
 
         {/* 共有カレンダー予定 */}
-        <section className="flex flex-col rounded-3xl bg-white p-5 shadow-md ring-1 ring-slate-200 lg:col-span-3">
+        <section className="flex min-h-0 flex-col rounded-3xl bg-white p-4 shadow-md ring-1 ring-slate-200 lg:col-span-3">
           <div className="flex items-center gap-2 border-b border-slate-200 pb-3">
             <Calendar className="h-7 w-7 text-sky-600" />
             <h2 className="text-2xl font-extrabold text-slate-900">これからの予定</h2>
@@ -627,7 +627,7 @@ export function KioskPage() {
         </section>
 
         {/* 写真スライドショー */}
-        <section className="min-h-[280px] lg:col-span-4">
+        <section className="min-h-[240px] lg:col-span-4 lg:h-full lg:min-h-0">
           <PhotoSlideshow
             photos={dashboard?.photos ?? []}
             intervalSec={settings.slideshowIntervalSec}

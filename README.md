@@ -4,6 +4,16 @@
 
 ---
 
+## 画面プレビュー
+
+| 実家タブレット (`/kiosk`) | 家族スマホ (`/family`) |
+| :---: | :---: |
+| ![実家タブレットダッシュボード](docs/screenshots/04_kiosk_dashboard.png) | ![家族スマホアプリ](docs/screenshots/06_family_messages.png) |
+
+その他の画面（初期セットアップ・夜間おやすみ減光・予定・写真・通話・管理画面）は `docs/screenshots/` に収録しています。
+
+---
+
 ## 主な機能
 
 ### 実家タブレット (`/kiosk`)
